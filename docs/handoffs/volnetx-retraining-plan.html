@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VolSense Plan — VolNetX v2 Local Retraining Spec (15-inch M5 MacBook)</title>
+  <title>VolSense Plan (Rev 2) — VolNetX v2 Local Retraining Spec (15-inch M5 MacBook)</title>
   <style>
     :root {
       --bg: #0d1117; --card: #161b22; --border: #30363d;
@@ -13,7 +13,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0; padding: 2rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--text); line-height: 1.6; max-width: 1100px; margin-inline: auto;
+      background: var(--bg); color: var(--text); line-height: 1.6; max-width: 1120px; margin-inline: auto;
     }
     h1, h2, h3 { color: #fff; margin-top: 1.8rem; }
     h1 { font-size: 1.9rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
@@ -26,12 +26,13 @@
     .badge.blue { background: rgba(88,166,255,0.15); color: var(--accent); border-color: rgba(88,166,255,0.4); }
     .badge.amber { background: rgba(210,153,34,0.15); color: var(--amber); border-color: rgba(210,153,34,0.4); }
     .badge.red { background: rgba(248,81,73,0.15); color: var(--red); border-color: rgba(248,81,73,0.4); }
+    .badge.purple { background: rgba(188,140,255,0.15); color: var(--purple); border-color: rgba(188,140,255,0.4); }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
       padding: 1.25rem 1.5rem; margin: 1rem 0;
     }
     .alert {
-      border-left: 4px solid var(--amber); background: rgba(210,153,34,0.08);
+      border-left: 4px solid var(--green); background: rgba(63,185,80,0.08);
       padding: 0.9rem 1.2rem; border-radius: 6px; margin: 1rem 0;
     }
     table { width: 100%; border-collapse: collapse; margin: 0.8rem 0; font-size: 0.91rem; }
@@ -49,73 +50,63 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; }
     .kpi { background: #0f141b; border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
     .kpi .label { font-size: 0.8rem; color: var(--muted); }
-    .kpi .val { font-size: 1.3rem; font-weight: 700; color: #fff; margin-top: 0.2rem; }
+    .kpi .val { font-size: 1.25rem; font-weight: 700; color: #fff; margin-top: 0.2rem; }
     ul { padding-left: 1.3rem; }
     li { margin-bottom: 0.35rem; }
   </style>
 </head>
 <body>
-  <h1>VolNetX v2 Local Retraining Spec &amp; Execution Plan</h1>
+  <h1>VolNetX v2 Local Retraining Spec &amp; Execution Plan (Rev 2)</h1>
   <div>
-    <span class="badge amber">Spec &amp; Plan — Ready for Review</span>
+    <span class="badge green">Rev 2 — Adversarial Review Incorporated</span>
     <span class="badge blue">Hardware: 15" M5 MacBook (16GB MPS)</span>
-    <span class="badge green">Full Spec: docs/VOLNETX_RETRAINING_SPEC.md</span>
+    <span class="badge purple">Full Spec: docs/VOLNETX_RETRAINING_SPEC.md</span>
   </div>
 
   <div class="grid" style="margin-top: 1.2rem;">
-    <div class="kpi"><div class="label">Model Size</div><div class="val">452,174 Params (1.74 MiB)</div></div>
-    <div class="kpi"><div class="label">Dataset RAM (Current → Lazy)</div><div class="val">37.9 GiB → 0.23 GiB</div></div>
-    <div class="kpi"><div class="label">Recommended Batch / Device</div><div class="val">bs=256 · fp32 · mps</div></div>
+    <div class="kpi"><div class="label">Dataset RAM (Eager → Vectorized)</div><div class="val">37.9 GiB → 0.23 GiB</div></div>
+    <div class="kpi"><div class="label">Overnight Budget Gate</div><div class="val">≤ 7.0 h (Measured it/s)</div></div>
+    <div class="kpi"><div class="label">Selection Metric (Stride-1 Val)</div><div class="val">Mean Vol-Scale RMSE</div></div>
     <div class="kpi"><div class="label">Target Artifact Size</div><div class="val">~2.8 MiB (.pth + .meta)</div></div>
+  </div>
+
+  <div class="alert">
+    <strong>Revision 2 Update:</strong> Incorporates all 6 blockers, 4 pre-promotion fixes, and 11 advisories from the independent Opus adversarial review (<code>.gitignore</code> Parquet protection, single-source <code>--run_config</code> JSON, shared earnings-heat guard + <code>TorchStandardScaler</code> std floor, 15d RV parity, MPS NaN guard + CPU↔MPS train/eval parity, hard 7-hour budget gate, unified stride-1 val selection metric, persistence baseline, unknown-ticker skip, 327-row embedding floor, and checkpoint-hash cache invalidation). <strong>No training has been run yet.</strong>
   </div>
 
   <h2>1. Plain-English Summary</h2>
   <div class="card">
     <p>
-      The shipped <code>models/volnetx</code> model powering Streamlit Cloud was trained in December 2025 on a
-      Google Colab Tesla T4 using a 2.38M-row dataset built <em>before</em> Milestones 2 &amp; 3 fixed cross-ticker
-      feature leakage, macro forward-fill bleeding, and unimplemented 30-day embargo masking. It also suffered
-      from non-zero earnings heat on ETFs like <code>SPY</code> and shipped 16.5 MiB of CUDA pickle bundles.
+      The shipped <code>models/volnetx</code> checkpoint (trained Dec 2025 on a Google Colab Tesla T4) predates
+      our Milestones 2–3 leakage fixes (per-ticker rolling/EWM &amp; macro ffill, 30-day embargo masking) and also
+      carries a live production hazard: <strong>86 of 507 tickers</strong> have <code>std_ = 0</code> for
+      <code>event_earnings_heat</code> (including real equity <code>DD</code>), causing <code>1e6–1e8</code>
+      z-score blowups whenever non-zero earnings heat arrives at serve time.
     </p>
     <p>
-      Now that you have a <strong>15-inch M5 MacBook (16 GB unified memory)</strong>, training locally on Apple
-      Silicon Metal (<code>mps</code>) is fast and reproducible—<strong>with one critical engineering catch</strong>:
-      the current <code>build_volnetx_dataset()</code> eagerly allocates 3 full copies of every 65-day sliding window
-      in RAM (<strong>37.9 GiB peak</strong>), which would immediately thrash SSD swap on a 16 GB machine.
-      Converting it to a lazy window-indexed PyTorch <code>Dataset</code> cuts RAM by ~169× to <strong>0.23 GiB</strong>,
-      letting full 507-ticker training run smoothly at ~5.2 GiB total unified memory with zero swap.
+      Retraining locally on your <strong>15-inch M5 MacBook (16 GB unified memory, Apple Silicon <code>mps</code>)</strong>
+      is safe and repeatable once Phase 0 lands: (1) a vectorized lazy window-indexed dataset cutting peak dataset
+      RAM from <strong>37.9 GiB → 0.23 GiB</strong>, (2) a single-source JSON <code>--run_config</code> enforcing
+      all 23 ordered features and exact hyperparameters, (3) a shared train/serve earnings-heat eligibility guard
+      plus a <code>TorchStandardScaler</code> std floor, (4) an MPS non-finite loss/grad abort guard, and (5) a
+      mandatory Phase 2 CPU↔MPS parity + <strong>7-hour compute budget gate</strong>.
     </p>
   </div>
 
-  <div class="alert">
-    <strong>No training has been run yet.</strong> Full engineering specification is in
-    <code>docs/VOLNETX_RETRAINING_SPEC.md</code>. Review the 3 open decisions at the bottom before kicking off Phase 0.
-  </div>
-
-  <h2>2. Memory Budget &amp; Colab vs. M5 Baseline</h2>
+  <h2>2. Adversarial Review Fixes Incorporated</h2>
   <div class="card">
-    <h3>16 GB Unified Memory Breakdown (507 Tickers · 2005–2026 · W=65 · F=23)</h3>
     <table>
       <thead>
-        <tr><th>Component</th><th>Current Eager Code</th><th>Planned Lazy Pipeline</th><th>Notes</th></tr>
+        <tr><th>ID</th><th>Issue Caught</th><th>Fix Baked Into Rev 2 Plan</th></tr>
       </thead>
       <tbody>
-        <tr><td>Sliding-window dataset (peak)</td><td><span class="badge red">37.86 GiB</span></td><td><span class="badge green">0.23 GiB</span></td><td>Per-ticker 2D <code>float32</code> arrays + <code>int32</code> index pairs</td></tr>
-        <tr><td>Model + Grads + AdamW</td><td>6.90 MiB</td><td>6.90 MiB</td><td>452,174 float32 parameters</td></tr>
-        <tr><td>MPS Batch Activations (<code>bs=256</code>)</td><td>~327 MiB</td><td>~327 MiB</td><td>2L LSTM (128) + 1L Transformer (4h, 512ff); <code>pin_memory=False</code></td></tr>
-        <tr><td><strong>Total Unified RAM (incl. macOS)</strong></td><td><strong>OOM / Swap Thrash</strong></td><td><strong>~5.2 GiB</strong></td><td>Safe ~10+ GiB headroom; zero SSD swap</td></tr>
-      </tbody>
-    </table>
-
-    <h3>Shipped Baseline Benchmarks to Beat (Out-of-Sample 2024–2025)</h3>
-    <table>
-      <thead>
-        <tr><th>Model</th><th>1d RMSE / R²</th><th>5d RMSE / R²</th><th>10d RMSE / R²</th><th>Source</th></tr>
-      </thead>
-      <tbody>
-        <tr><td><strong>Shipped <code>volnetx</code></strong></td><td>0.0433 / 0.8629</td><td>0.0684 / 0.6662</td><td>0.0970 / 0.3512</td><td><code>09_volnetx_evaluation.ipynb</code></td></tr>
-        <tr><td><strong>Shipped <code>v507</code> (LSTM)</strong></td><td>0.0380 / 0.8922</td><td>0.0690 / 0.6608</td><td>0.0996 / 0.3051</td><td><code>07_v507_vs_GARCH(1,1).ipynb</code></td></tr>
-        <tr><td><strong>GARCH(1,1)</strong></td><td>0.0922 / 0.2464</td><td>—</td><td>—</td><td><code>07_v507_vs_GARCH(1,1).ipynb</code></td></tr>
+        <tr><td><span class="badge red">H1</span></td><td><code>data/processed/</code> Parquet (~250 MB) not in <code>.gitignore</code>.</td><td>Add <code>data/processed/</code> and <code>data/**/*.parquet</code> to <code>.gitignore</code> + assert <code>git check-ignore</code> in Phase 0.</td></tr>
+        <tr><td><span class="badge red">C1</span></td><td>Phase 4 CLI omitted <code>--extra_features</code> (1-feature model!) and CLI defaults clobbered A0 hyperparams.</td><td>Pydantic-validated <code>--run_config runs/&lt;id&gt;.json</code> single source of truth; CLI flags <code>default=None</code>; unit test asserting exact 23 ordered features in saved meta &amp; root <code>vol_window: 15</code>.</td></tr>
+        <tr><td><span class="badge red">§2</span></td><td>86/507 zero-std earnings scalers blow up at serve time; type map lacks <code>Commodity</code> &amp; labels <code>GLD/SLV/USO</code> as <code>Equity</code>; A4 would zero-out all scalers.</td><td>Shared <code>EARNINGS_ELIGIBLE_TICKERS</code> guard in <code>build_features()</code> (train &amp; serve identical) + <code>TorchStandardScaler</code> std floor (<code>&lt;1e-6 → 1.0</code>); A4 tests clean 22-feature schema (<code>include_earnings=False</code>).</td></tr>
+        <tr><td><span class="badge red">L1</span></td><td><code>compute_base_features()</code> defaults to 10-day RV vs inference's 15-day RV.</td><td>Builder generates RV strictly via <code>fetch.build_dataset(window=15)</code> + bit-for-bit parity test against inference.</td></tr>
+        <tr><td><span class="badge red">M1/M2</span></td><td>No MPS NaN guard; no CPU↔MPS parity check across train &amp; eval fast paths.</td><td>Per-step <code>isfinite</code> check + abort after 5 consecutive bad steps + 100-step device-side loss sync; Phase 2 runs CPU↔MPS parity (<code>train</code> + <code>eval</code>, <code>max|Δ|&lt;1e-4</code>) with <code>PYTORCH_ENABLE_MPS_FALLBACK</code> unset.</td></tr>
+        <tr><td><span class="badge red">R1/R2</span></td><td>116–232 it/s estimate unrealistic (~40 it/s = ~14 h); Huber &amp; MSE losses incomparable.</td><td>Hard Phase 2 <strong>≤ 7.0 h budget gate</strong> with pre-committed cuts (<code>stride=4, ep=20</code>, Night-2 extra seeds); unified equal-horizon vol-scale RMSE selection metric on <strong>full stride-1 val</strong>; unconfounded A2 weights (<code>[0.55, 0.25, 0.20]</code>).</td></tr>
+        <tr><td><span class="badge amber">C2–C4, L6</span></td><td>Pre-promotion: unknown tickers alias to id <code>0</code>; short-history random embeddings; stale promotion-day cache; missing persistence baseline.</td><td>Skip unknown tickers; require ≥ <code>327</code> train rows (<code>W+max_h+252</code>); hash checkpoint into cache filename; add persistence (<code>rv_t → rv_{t+h}</code>) gate across 1d/5d/10d.</td></tr>
       </tbody>
     </table>
   </div>
@@ -127,12 +118,12 @@
         <tr><th>Phase</th><th>Deliverable</th><th>Key Guardrail</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>Phase 0</strong></td><td>Pre-training PR: lazy <code>VolNetXWindowDataset</code>, single-pass <code>groupby</code>, <code>stride</code>/mid-run checkpointing, CLI Parquet + full flags, <code>scripts/build_volnetx_dataset.py</code>, eval script.</td><td>0 High review issues + bit-for-bit lazy vs. eager unit test.</td></tr>
-        <tr><td><strong>Phase 1</strong></td><td>Build leak-free 2005–2026 dataset to gitignored <code>data/processed/volnetx_v2_dataset.parquet</code>.</td><td>Verify zero cross-ticker leakage &amp; ETF <code>event_earnings_heat == 0.0</code>.</td></tr>
-        <tr><td><strong>Phase 2</strong></td><td>2-epoch M5 MPS hardware benchmark (<code>bs=256</code> vs <code>512</code>, <code>num_workers=0</code> vs <code>2</code>).</td><td>Confirm 0 MB SSD swap before full sweeps.</td></tr>
-        <tr><td><strong>Phase 3</strong></td><td>5-run controlled ablation sprint (<code>stride=2</code>): baseline, 1d-weighted MSE, Huber loss, wider <code>h=160</code>, and earnings-heat covariate-shift check.</td><td>Strict causal split: train ≤ <code>2023-11-30</code>, 30d embargo, val <code>2024-01-01..2025-06-30</code>.</td></tr>
-        <tr><td><strong>Phase 4</strong></td><td>Full-fidelity <code>stride=1</code> final training (50 epochs, cosine schedule, 3-seed stability check).</td><td>Best-val checkpoint saved incrementally on MPS.</td></tr>
-        <tr><td><strong>Phase 5–6</strong></td><td>Locked hold-out eval (<code>2025-11-01..2026</code>, strictly unseen by both legacy &amp; v2) → promotion PRs to <code>main</code> &amp; <code>streamlit_branch</code>.</td><td>Must pass accuracy, calibration, strict CPU load, &amp; &lt;3.5 MiB size gates.</td></tr>
+        <tr><td><strong>Phase 0</strong></td><td>Pre-training PR: <code>.gitignore</code>, vectorized lazy <code>VolNetXBatchIterator</code>, <code>--run_config</code>, shared earnings guard + scaler std floor, 15d RV parity, MPS NaN guard, eval script, pre-promotion inference fixes.</td><td>0 High review issues + full offline <code>pytest</code> &amp; <code>ruff</code> pass.</td></tr>
+        <tr><td><strong>Phase 1</strong></td><td>Build leak-free 2005–2026 dataset to gitignored <code>data/processed/volnetx_v2_dataset.parquet</code> (solo on M5, ~5–7 GiB peak RSS).</td><td>Verify <code>git check-ignore</code>, 15d RV parity, ≥ 327 train rows/ticker, and ETF/Commodity <code>earnings_heat == 0.0</code>.</td></tr>
+        <tr><td><strong>Phase 2</strong></td><td>CPU↔MPS train+eval parity test + 2-epoch hardware benchmark + <strong>7.0 h budget gate</strong>.</td><td><code>PYTORCH_ENABLE_MPS_FALLBACK</code> unset; <code>max|Δ| &lt; 1e-4</code>; 0 MB swap; auto-apply cut tiers if &gt; 7 h.</td></tr>
+        <tr><td><strong>Phase 3</strong></td><td>Controlled ablation sprint (<code>A0</code> baseline, <code>A1</code> 1d-weighted, <code>A2</code> Huber same weights, optional <code>A3</code> wider, <code>A4</code> 22-feature no-earnings).</td><td>Train ≤ <code>2023-11-30</code>, 30d embargo (~20 trad d ≥ 15d RV), full <code>stride=1</code> val <code>2024-01-01..2025-07-01</code> (exclusive).</td></tr>
+        <tr><td><strong>Phase 4 (+4b)</strong></td><td>Full <code>stride=1</code> training (<code>seed=42</code>) via <code>--run_config runs/volnetx_v2_final.json</code>; optional Night-2 seeds &amp; Phase 4b recency refit through <code>2025-09-30</code>.</td><td>Incremental best-val checkpointing; verified 23 (or 22) ordered features + root <code>vol_window: 15</code>.</td></tr>
+        <tr><td><strong>Phase 5–6</strong></td><td>Locked hold-out eval (<code>2025-11-01..2026</code>, mutually unseen) vs persistence, shipped <code>volnetx</code>, &amp; <code>v507</code> → promotion PRs to <code>main</code> &amp; <code>streamlit_branch</code>.</td><td>Must beat persistence (1d/5d/10d) &amp; legacy <code>volnetx</code>, pass strict CPU load, &lt; 3.5 MiB artifact size, auto-invalidated daily cache.</td></tr>
       </tbody>
     </table>
   </div>
@@ -140,16 +131,20 @@
   <h2>4. Concept Reference Guide</h2>
   <div class="card">
     <ul>
-      <li><strong>Lazy Window-Indexed PyTorch <code>Dataset</code>:</strong> Instead of pre-materializing overlapping 3D windows <code>(N, W, F)</code> in memory, store contiguous 2D per-ticker arrays <code>(T, F)</code> and an <code>int32</code> index table of <code>(ticker_id, end_row)</code> pairs, slicing windows on demand with zero-copy views.</li>
-      <li><strong>Purged / Embargoed Temporal Validation:</strong> Inserting a 30-day gap between training and validation ensures that overlapping 15-day realized volatility targets and 10-day forecast horizons (<code>15 + 10 = 25 &lt; 30</code>) cannot leak boundary information across splits.</li>
-      <li><strong>Apple Silicon Unified Memory &amp; <code>mps</code>:</strong> CPU and GPU share one physical 16 GB pool. Keeping <code>pin_memory=False</code> and <code>float32</code> avoids redundant copies and numerical instability while saturating M5 GPU cores with <code>batch_size=256</code>.</li>
-      <li><strong>Covariate Shift in Sparse Event Features:</strong> Because Yahoo Finance only serves ~3–5 years of historical earnings dates, <code>event_earnings_heat</code> is identically zero in 2005–2020 training data and active in 2022–2026 validation data; explicit ablation isolates its true net contribution.</li>
+      <li><strong>Vectorized Batch Gathering:</strong> Flattening all tickers into one contiguous <code>float32</code> array and slicing <code>B</code> windows in one NumPy/PyTorch gather eliminates 30–60s/epoch of Python <code>__getitem__</code>/<code>collate</code> overhead while keeping <code>num_workers=0</code> (avoiding macOS <code>spawn</code> memory duplication).</li>
+      <li><strong>Scaler Zero-Variance Floor:</strong> If a feature is constant (<code>std == 0</code>) in training, standardizing with <code>(x - mean) / (std + 1e-8)</code> turns any tiny serve-time perturbation into a <code>1e8</code> outlier. Flooring <code>std &lt; 1e-6 → 1.0</code> bounds outputs cleanly at <code>x - mean</code>.</li>
+      <li><strong>Persistence Random-Walk Baseline:</strong> For overlapping rolling realized volatility (15-day window), 14 of 15 daily returns overlap between <code>t</code> and <code>t+1</code>. Comparing against <code>rv_hat_{t+h} = rv_t</code> isolates genuine predictive lift beyond autocorrelation.</li>
+      <li><strong>Single-Source Run Configs:</strong> Driving training from a validated JSON file (<code>--run_config</code>) instead of ad-hoc CLI flags eliminates silent default overrides and makes every ablation 100% reproducible.</li>
     </ul>
   </div>
 
-  <h2>5. Planned Launch Command (After Phase 0 Approval)</h2>
+  <h2>5. Planned Launch Commands (After Phase 0 Approval)</h2>
   <div class="card">
-    <pre><code>uv run volsense-train --data data/processed/volnetx_v2_dataset.parquet --method volnetx --device mps --window 65 --horizons 1 5 10 --val_start 2024-01-01 --val_end 2025-06-30 --embargo_days 30 --batch_size 256 --stride 1 --epochs 50 --patience 15 --lr 3e-4 --weight_decay 1e-3 --grad_clip 0.5 --cosine_schedule --seed 42 --save_dir models --version volnetx_v2</code></pre>
+    <pre><code># Phase 2: CPU↔MPS Parity &amp; 7-Hour Budget Gate
+env -u PYTORCH_ENABLE_MPS_FALLBACK uv run python scripts/benchmark_m5_mps.py --data data/processed/volnetx_v2_dataset.parquet --batch_sizes 256 512 --budget_hours 7.0
+
+# Phase 4: Single-Source-of-Truth Final Training Run
+env -u PYTORCH_ENABLE_MPS_FALLBACK uv run volsense-train --run_config runs/volnetx_v2_final.json</code></pre>
   </div>
 </body>
 </html>

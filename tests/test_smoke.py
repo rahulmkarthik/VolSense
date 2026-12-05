@@ -39,9 +39,11 @@ CORE_MODULES = [
     "volsense_core.models",
     "volsense_core.models.garch_methods",
     "volsense_core.models.global_vol_forecaster",
+    "volsense_core.models.layers",
     "volsense_core.models.lstm_forecaster",
     "volsense_core.models.volnetx",
     "volsense_core.utils.checkpoint_utils",
+    "volsense_core.utils.device",
     "volsense_core.utils.scalers",
 ]
 

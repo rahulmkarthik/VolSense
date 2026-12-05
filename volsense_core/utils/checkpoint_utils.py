@@ -1,107 +1,83 @@
-# volsense_core/utils/checkpoint_utils.py
-# ============================================================
-# 🧩 VolSense Checkpoint Utility (Final)
-# Auto-detects architecture, extracts constructor args,
-# and builds reconstructible meta and bundle files.
-# ============================================================
+"""Checkpoint utilities for portable VolSense model persistence.
 
-"""
-Checkpoint utilities for VolSense models.
-
-This module provides helpers to build metadata, construct portable
-bundles, and save/load model artifacts in multiple formats.
-
-Public functions
-----------------
-build_meta_from_model(model, cfg=None, ticker_to_id=None, features=None)
-    Build a reconstructible metadata dictionary from a trained model.
-
-build_bundle(model, meta, cfg=None)
-    Create a portable bundle dict containing state_dict + meta.
-
-save_checkpoint(model, cfg=None, version="model", save_dir="models", ...)
-    Persist the model in three VolSense-supported formats.
-
-load_meta(model_version, checkpoints_dir="models")
-    Quick inspector to load a model's meta.json.
+Defaults to saving portable ``<version>.pth`` (CPU tensor ``state_dict``) plus
+``<version>.meta.json``. Legacy pickle formats (``.full.pkl`` and ``_bundle.pkl``)
+are opt-in via ``save_legacy_pickles=True``.
 """
 
-import os
-import json
-import pickle
-import torch
-import numpy as np
+from __future__ import annotations
+
 import inspect
-from typing import Any, Dict
+import json
+import os
+import pickle
+from typing import Any
 
-# ============================================================
-# 🛠️ Helper: JSON Sanitizer
-# ============================================================
-def _to_json_safe(obj):
-    """Recursively convert Tensors/Arrays to JSON-friendly types (lists/floats)."""
+import numpy as np
+import torch
+
+
+def _to_json_safe(obj: Any) -> Any:
+    """Recursively convert Tensors/Arrays to JSON-friendly Python primitives."""
     if isinstance(obj, torch.Tensor):
-        return obj.cpu().tolist()
+        return obj.detach().cpu().tolist()
     if isinstance(obj, np.ndarray):
         return obj.tolist()
     if isinstance(obj, dict):
         return {k: _to_json_safe(v) for k, v in obj.items()}
-    if isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [_to_json_safe(x) for x in obj]
     return obj
 
-# ============================================================
-# 🔹 Meta Builder (auto-detects architecture)
-# ============================================================
+
+def _cpu_state_dict(model: Any) -> dict[str, torch.Tensor]:
+    """Extract a device-independent CPU ``state_dict`` from ``model``."""
+    return {k: v.detach().cpu() for k, v in model.state_dict().items()}
+
 
 def build_meta_from_model(
-    model: Any, cfg: Any = None, ticker_to_id=None, features=None
-) -> Dict:
-    """
-    Build a standardized, reconstructible metadata dictionary for a VolSense model.
-
-    The returned metadata is suitable for saving as "<stem>.meta.json" and
-    contains architecture name/module, selected constructor arguments and
-    high-level training/configuration fields.
-
-    :param model: Trained model object (e.g., GlobalVolForecaster or BaseLSTM).
-    :type model: Any
-    :param cfg: Training/config object used to produce the model (optional).
-    :type cfg: Any or None
-    :param ticker_to_id: Optional mapping of ticker -> embedding id (optional).
-    :type ticker_to_id: dict or None
-    :param features: Explicit list of features used during training (optional).
-    :type features: list[str] or None
-    :returns: Metadata dictionary containing keys `arch`, `module_path`, `features`,
-              `extra_features`, `horizons`, `ticker_to_id`, and `arch_params`.
-    :rtype: dict
-    :raises TypeError: If model lacks an inspectable constructor (rare).
-    """
+    model: Any,
+    cfg: Any = None,
+    ticker_to_id: dict[str, int] | None = None,
+    features: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a reconstructible metadata dictionary for a VolSense model."""
     name = model.__class__.__name__
     module_path = model.__module__
 
-    # --- Explicit feature list construction ---
-    # Both VolNetX and GlobalVolForecaster use ["return"] + extra_features
-    # We reconstruct this explicitly to avoid ambiguity during loading
-    explicit_features = features
+    explicit_features = list(features) if features is not None else None
     if explicit_features is None and cfg is not None:
-        extra_feats = getattr(cfg, "extra_features", None) or []
-        explicit_features = ["return"] + extra_feats if extra_feats else ["return"]
+        extra_feats = list(getattr(cfg, "extra_features", None) or [])
+        explicit_features = ["return", *extra_feats] if extra_feats else ["return"]
 
-    meta = {
+    raw_horizons = getattr(cfg, "horizons", None)
+    if raw_horizons is None:
+        raw_horizons = getattr(model, "horizons", [])
+    if isinstance(raw_horizons, int):
+        horizons_list = [int(raw_horizons)]
+    else:
+        horizons_list = list(raw_horizons) if raw_horizons is not None else []
+
+    window_val = getattr(model, "window", None)
+    if window_val is None and cfg is not None:
+        window_val = getattr(cfg, "window", None)
+
+    meta: dict[str, Any] = {
         "arch": name,
         "module_path": module_path,
         "features": explicit_features or [],
-        "extra_features": getattr(cfg, "extra_features", []),
-        "horizons": getattr(cfg, "horizons", []),
-        "ticker_to_id": ticker_to_id or {},
+        "extra_features": list(getattr(cfg, "extra_features", None) or []),
+        "horizons": horizons_list,
+        "ticker_to_id": dict(ticker_to_id or {}),
     }
+    if window_val is not None:
+        meta["window"] = int(window_val)
 
     # Inspect constructor and extract matching attributes
     sig = inspect.signature(model.__init__)
-    arch_params = {}
-    
-    # Generic attribute extraction
-    for param_name, param in sig.parameters.items():
+    arch_params: dict[str, Any] = {}
+
+    for param_name in sig.parameters:
         if param_name == "self":
             continue
         if hasattr(model, param_name):
@@ -109,50 +85,80 @@ def build_meta_from_model(
             if isinstance(val, (int, float, bool, str, list, tuple, dict, type(None))):
                 arch_params[param_name] = val
 
-    # --- Model-specific augmentations ---
-    if name.lower().startswith("glob"):  # GlobalVolForecaster
+    # Model-specific augmentations (fall back to cfg if attribute missing on model)
+    if name.lower().startswith("glob"):
         extra_keys = [
-            "emb_dim", "hidden_dim", "num_layers", "dropout",
-            "separate_heads", "use_layernorm",
+            "n_tickers",
+            "input_size",
+            "n_horizons",
+            "emb_dim",
+            "hidden_dim",
+            "num_layers",
+            "dropout",
+            "attention",
+            "residual_head",
+            "separate_heads",
+            "use_layernorm",
+            "feat_dropout_p",
+            "variational_dropout_p",
         ]
         for k in extra_keys:
             if hasattr(model, k):
                 arch_params[k] = getattr(model, k)
+            elif k == "attention" and hasattr(model, "attention_enabled"):
+                arch_params[k] = model.attention_enabled
+            elif cfg is not None and hasattr(cfg, k):
+                arch_params[k] = getattr(cfg, k)
 
-    elif name.lower().startswith("volnet"): # VolNetX (NEW)
+    elif name.lower().startswith("volnet"):
         extra_keys = [
-            "input_size", "hidden_dim", "emb_dim", "num_layers",
-            "dropout", "use_transformer", "use_ticker_embedding",
-            "use_feature_attention", "separate_heads", "use_layernorm"
+            "n_tickers",
+            "input_size",
+            "hidden_dim",
+            "emb_dim",
+            "num_layers",
+            "dropout",
+            "feat_dropout",
+            "use_transformer",
+            "use_ticker_embedding",
+            "use_feature_attention",
+            "separate_heads",
+            "use_layernorm",
         ]
         for k in extra_keys:
-            # Try getting from model first, fallback to cfg
             if hasattr(model, k):
                 arch_params[k] = getattr(model, k)
             elif cfg is not None and hasattr(cfg, k):
                 arch_params[k] = getattr(cfg, k)
 
-    elif name.lower().startswith("base"):  # BaseLSTM
+    elif name.lower().startswith("base"):
         extra_keys = [
-            "input_dim", "hidden_dim", "num_layers", "dropout",
-            "n_horizons", "use_layernorm", "use_attention",
-            "feat_dropout_p", "residual_head", "output_activation",
+            "input_dim",
+            "hidden_dim",
+            "num_layers",
+            "dropout",
+            "n_horizons",
+            "use_layernorm",
+            "use_attention",
+            "feat_dropout_p",
+            "residual_head",
+            "output_activation",
         ]
         for k in extra_keys:
             if hasattr(model, k):
                 arch_params[k] = getattr(model, k)
+            elif cfg is not None and hasattr(cfg, k):
+                arch_params[k] = getattr(cfg, k)
 
-    # Remove cfg-only fields not accepted by constructors
-    # Note: 'window' is intentionally stored at meta root (not arch_params)
-    # because it's extracted directly from model attributes via generic
-    # attribute extraction (lines 96-103). Both VolNetX and GlobalVolForecaster
-    # store self.window, which gets captured automatically.
-    for bad_key in ["horizons", "window", "stride", "val_start", "target_col"]:
+    # Keep only valid constructor kwargs (window & horizons live at meta root)
+    valid_ctor_keys = set(sig.parameters.keys()) - {"self"}
+    for bad_key in ("horizons", "window", "stride", "val_start", "target_col"):
         arch_params.pop(bad_key, None)
+    arch_params = {k: v for k, v in arch_params.items() if k in valid_ctor_keys}
 
-    meta["arch_params"] = arch_params
+    meta["arch_params"] = _to_json_safe(arch_params)
 
-    # --- Minimal JSON-safe config extraction ---
+    # Minimal JSON-safe config extraction
     target_col = None
     if cfg is not None:
         if isinstance(cfg, dict):
@@ -165,37 +171,23 @@ def build_meta_from_model(
             else:
                 target_col = target_col or getattr(cfg_config, "target_col", None)
 
-    meta["config"] = {"target_col": target_col} if target_col is not None else {}
+    config_meta: dict[str, Any] = {}
+    if target_col is not None:
+        config_meta["target_col"] = target_col
+    if cfg is not None and not isinstance(cfg, dict):
+        if hasattr(cfg, "y_mean"):
+            config_meta["y_mean"] = float(cfg.y_mean)
+        if hasattr(cfg, "y_std"):
+            config_meta["y_std"] = float(cfg.y_std)
 
+    meta["config"] = config_meta
     return meta
 
 
-# ============================================================
-# 🔹 Bundle Builder & Saver (Unchanged but included for context)
-# ============================================================
-
-def build_bundle(model: Any, meta: Dict, cfg: Any = None) -> Dict:
-    """
-    Construct a portable bundle for pickle-based saving.
-
-    The bundle contains:
-      - state_dict: model.state_dict() (CPU tensors)
-      - meta: metadata dict produced by :func:`build_meta_from_model`
-      - arch, module_path, arch_params, ticker_to_id, features, extra_features, horizons
-      - config (optional): cfg as a dict when provided
-
-    :param model: Trained model object with `.state_dict()` method.
-    :type model: Any
-    :param meta: Metadata dictionary (see :func:`build_meta_from_model`).
-    :type meta: dict
-    :param cfg: Training configuration object (optional).
-    :type cfg: Any or None
-    :returns: Serializable bundle suitable for writing with pickle.
-    :rtype: dict
-    """
-    safe_state = model.state_dict()
-    bundle = {
-        "state_dict": safe_state,
+def build_bundle(model: Any, meta: dict[str, Any], cfg: Any = None) -> dict[str, Any]:
+    """Construct a portable bundle dictionary for opt-in legacy pickle saving."""
+    bundle: dict[str, Any] = {
+        "state_dict": _cpu_state_dict(model),
         "meta": meta,
         "arch": meta.get("arch"),
         "module_path": meta.get("module_path"),
@@ -209,42 +201,29 @@ def build_bundle(model: Any, meta: Dict, cfg: Any = None) -> Dict:
         bundle["config"] = meta.get("config", {})
     return bundle
 
+
 def save_checkpoint(
-    model: Any, cfg: Any = None, version: str = "model",
-    save_dir: str = "models", ticker_to_id=None, features=None, scalers=None
-):
-    """
-    Save model in all supported VolSense formats.
+    model: Any,
+    cfg: Any = None,
+    version: str = "model",
+    save_dir: str = "models",
+    ticker_to_id: dict[str, int] | None = None,
+    features: list[str] | None = None,
+    scalers: dict[str, Any] | None = None,
+    *,
+    save_legacy_pickles: bool = False,
+) -> dict[str, Any]:
+    """Save a trained VolSense model in portable ``.pth`` + ``.meta.json`` format.
 
-    The function writes three artifact styles for maximal compatibility:
-      1. <save_dir>/<version>.full.pkl    (pickled model object)
-      2. <save_dir>/<version>_bundle.pkl  (pickle'd bundle dict)
-      3. <save_dir>/<version>.pth + .meta.json (portable torch state + meta)
-
-    :param model: Trained model object to serialize.
-    :type model: Any
-    :param cfg: Training config object (optional).
-    :type cfg: Any or None
-    :param version: Version tag or stem used to name files.
-    :type version: str
-    :param save_dir: Directory to write artifacts to.
-    :type save_dir: str
-    :param ticker_to_id: Optional ticker->id mapping to include in metadata.
-    :type ticker_to_id: dict or None
-    :param features: Feature list to embed into metadata.
-    :type features: list[str] or None
-    :param scalers: Optional dict of feature scalers to persist in the metadata.
-    :type scalers: dict[str, TorchStandardScaler] or None
-    :returns: The meta dictionary that was written to <version>.meta.json.
-    :rtype: dict
-    :raises OSError: If the save directory cannot be created or files cannot be written.
+    :param save_legacy_pickles: When ``True``, also emits legacy ``.full.pkl`` and
+        ``_bundle.pkl`` files alongside ``.pth`` and ``.meta.json`` (default ``False``).
+    :returns: The metadata dictionary written to ``<version>.meta.json``.
     """
     os.makedirs(save_dir, exist_ok=True)
     base = os.path.join(save_dir, version)
 
     meta = build_meta_from_model(model, cfg, ticker_to_id=ticker_to_id, features=features)
 
-    # Persist scaler states into meta
     if scalers is not None:
         meta["scalers"] = {}
         for name, sc in scalers.items():
@@ -252,34 +231,28 @@ def save_checkpoint(
                 raw_state = sc.state_dict()
             except Exception:
                 raw_state = sc.__dict__
-            # 🛡️ CRITICAL: Convert Tensors to Lists for JSON safety
             meta["scalers"][name] = _to_json_safe(raw_state)
-    
-    bundle = build_bundle(model, meta, cfg)
 
-    # Save artifacts
-    with open(base + ".full.pkl", "wb") as f: pickle.dump(model, f)
-    with open(base + "_bundle.pkl", "wb") as f: pickle.dump(bundle, f)
-    torch.save(model.state_dict(), base + ".pth")
-    with open(base + ".meta.json", "w") as f: json.dump(meta, f, indent=2)
+    # Always write portable CPU state_dict + JSON metadata
+    torch.save(_cpu_state_dict(model), base + ".pth")
+    with open(base + ".meta.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+
+    if save_legacy_pickles:
+        bundle = build_bundle(model, meta, cfg)
+        with open(base + ".full.pkl", "wb") as f:
+            pickle.dump(model, f)
+        with open(base + "_bundle.pkl", "wb") as f:
+            pickle.dump(bundle, f)
 
     print(f"💾 Saved artifacts for {version}")
     return meta
 
-def load_meta(model_version: str, checkpoints_dir: str = "models") -> Dict:
-    """
-    Load metadata only for quick inspection.
 
-    :param model_version: Version stem used to locate "<model_version>.meta.json".
-    :type model_version: str
-    :param checkpoints_dir: Directory where model artifacts are stored.
-    :type checkpoints_dir: str
-    :returns: Parsed metadata dictionary.
-    :rtype: dict
-    :raises FileNotFoundError: If the referenced meta.json file does not exist.
-    """
+def load_meta(model_version: str, checkpoints_dir: str = "models") -> dict[str, Any]:
+    """Load ``<model_version>.meta.json`` for quick checkpoint inspection."""
     meta_path = os.path.join(checkpoints_dir, model_version + ".meta.json")
     if not os.path.exists(meta_path):
         raise FileNotFoundError(f"Metadata not found for {model_version}")
-    with open(meta_path, "r") as f:
+    with open(meta_path, encoding="utf-8") as f:
         return json.load(f)

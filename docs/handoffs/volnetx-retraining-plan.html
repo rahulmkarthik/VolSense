@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Plan — VolNetX v2 Local Retraining Spec (15-inch M5 MacBook)</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --amber: #d29922; --red: #f85149; --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 2rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6; max-width: 1100px; margin-inline: auto;
+    }
+    h1, h2, h3 { color: #fff; margin-top: 1.8rem; }
+    h1 { font-size: 1.9rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+    h2 { font-size: 1.35rem; color: var(--accent); }
+    .badge {
+      display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.8rem;
+      font-weight: 600; margin-right: 0.4rem; border: 1px solid var(--border);
+    }
+    .badge.green { background: rgba(63,185,80,0.15); color: var(--green); border-color: rgba(63,185,80,0.4); }
+    .badge.blue { background: rgba(88,166,255,0.15); color: var(--accent); border-color: rgba(88,166,255,0.4); }
+    .badge.amber { background: rgba(210,153,34,0.15); color: var(--amber); border-color: rgba(210,153,34,0.4); }
+    .badge.red { background: rgba(248,81,73,0.15); color: var(--red); border-color: rgba(248,81,73,0.4); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.25rem 1.5rem; margin: 1rem 0;
+    }
+    .alert {
+      border-left: 4px solid var(--amber); background: rgba(210,153,34,0.08);
+      padding: 0.9rem 1.2rem; border-radius: 6px; margin: 1rem 0;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 0.8rem 0; font-size: 0.91rem; }
+    th, td { padding: 0.58rem 0.75rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      background: rgba(110,118,129,0.2); padding: 0.15rem 0.35rem; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em;
+    }
+    pre {
+      background: #090c10; border: 1px solid var(--border); border-radius: 8px;
+      padding: 1rem; overflow-x: auto; font-size: 0.86rem;
+    }
+    pre code { background: transparent; padding: 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; }
+    .kpi { background: #0f141b; border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
+    .kpi .label { font-size: 0.8rem; color: var(--muted); }
+    .kpi .val { font-size: 1.3rem; font-weight: 700; color: #fff; margin-top: 0.2rem; }
+    ul { padding-left: 1.3rem; }
+    li { margin-bottom: 0.35rem; }
+  </style>
+</head>
+<body>
+  <h1>VolNetX v2 Local Retraining Spec &amp; Execution Plan</h1>
+  <div>
+    <span class="badge amber">Spec &amp; Plan — Ready for Review</span>
+    <span class="badge blue">Hardware: 15" M5 MacBook (16GB MPS)</span>
+    <span class="badge green">Full Spec: docs/VOLNETX_RETRAINING_SPEC.md</span>
+  </div>
+
+  <div class="grid" style="margin-top: 1.2rem;">
+    <div class="kpi"><div class="label">Model Size</div><div class="val">452,174 Params (1.74 MiB)</div></div>
+    <div class="kpi"><div class="label">Dataset RAM (Current → Lazy)</div><div class="val">37.9 GiB → 0.23 GiB</div></div>
+    <div class="kpi"><div class="label">Recommended Batch / Device</div><div class="val">bs=256 · fp32 · mps</div></div>
+    <div class="kpi"><div class="label">Target Artifact Size</div><div class="val">~2.8 MiB (.pth + .meta)</div></div>
+  </div>
+
+  <h2>1. Plain-English Summary</h2>
+  <div class="card">
+    <p>
+      The shipped <code>models/volnetx</code> model powering Streamlit Cloud was trained in December 2025 on a
+      Google Colab Tesla T4 using a 2.38M-row dataset built <em>before</em> Milestones 2 &amp; 3 fixed cross-ticker
+      feature leakage, macro forward-fill bleeding, and unimplemented 30-day embargo masking. It also suffered
+      from non-zero earnings heat on ETFs like <code>SPY</code> and shipped 16.5 MiB of CUDA pickle bundles.
+    </p>
+    <p>
+      Now that you have a <strong>15-inch M5 MacBook (16 GB unified memory)</strong>, training locally on Apple
+      Silicon Metal (<code>mps</code>) is fast and reproducible—<strong>with one critical engineering catch</strong>:
+      the current <code>build_volnetx_dataset()</code> eagerly allocates 3 full copies of every 65-day sliding window
+      in RAM (<strong>37.9 GiB peak</strong>), which would immediately thrash SSD swap on a 16 GB machine.
+      Converting it to a lazy window-indexed PyTorch <code>Dataset</code> cuts RAM by ~169× to <strong>0.23 GiB</strong>,
+      letting full 507-ticker training run smoothly at ~5.2 GiB total unified memory with zero swap.
+    </p>
+  </div>
+
+  <div class="alert">
+    <strong>No training has been run yet.</strong> Full engineering specification is in
+    <code>docs/VOLNETX_RETRAINING_SPEC.md</code>. Review the 3 open decisions at the bottom before kicking off Phase 0.
+  </div>
+
+  <h2>2. Memory Budget &amp; Colab vs. M5 Baseline</h2>
+  <div class="card">
+    <h3>16 GB Unified Memory Breakdown (507 Tickers · 2005–2026 · W=65 · F=23)</h3>
+    <table>
+      <thead>
+        <tr><th>Component</th><th>Current Eager Code</th><th>Planned Lazy Pipeline</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Sliding-window dataset (peak)</td><td><span class="badge red">37.86 GiB</span></td><td><span class="badge green">0.23 GiB</span></td><td>Per-ticker 2D <code>float32</code> arrays + <code>int32</code> index pairs</td></tr>
+        <tr><td>Model + Grads + AdamW</td><td>6.90 MiB</td><td>6.90 MiB</td><td>452,174 float32 parameters</td></tr>
+        <tr><td>MPS Batch Activations (<code>bs=256</code>)</td><td>~327 MiB</td><td>~327 MiB</td><td>2L LSTM (128) + 1L Transformer (4h, 512ff); <code>pin_memory=False</code></td></tr>
+        <tr><td><strong>Total Unified RAM (incl. macOS)</strong></td><td><strong>OOM / Swap Thrash</strong></td><td><strong>~5.2 GiB</strong></td><td>Safe ~10+ GiB headroom; zero SSD swap</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Shipped Baseline Benchmarks to Beat (Out-of-Sample 2024–2025)</h3>
+    <table>
+      <thead>
+        <tr><th>Model</th><th>1d RMSE / R²</th><th>5d RMSE / R²</th><th>10d RMSE / R²</th><th>Source</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Shipped <code>volnetx</code></strong></td><td>0.0433 / 0.8629</td><td>0.0684 / 0.6662</td><td>0.0970 / 0.3512</td><td><code>09_volnetx_evaluation.ipynb</code></td></tr>
+        <tr><td><strong>Shipped <code>v507</code> (LSTM)</strong></td><td>0.0380 / 0.8922</td><td>0.0690 / 0.6608</td><td>0.0996 / 0.3051</td><td><code>07_v507_vs_GARCH(1,1).ipynb</code></td></tr>
+        <tr><td><strong>GARCH(1,1)</strong></td><td>0.0922 / 0.2464</td><td>—</td><td>—</td><td><code>07_v507_vs_GARCH(1,1).ipynb</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>3. Six-Phase Execution Roadmap</h2>
+  <div class="card">
+    <table>
+      <thead>
+        <tr><th>Phase</th><th>Deliverable</th><th>Key Guardrail</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Phase 0</strong></td><td>Pre-training PR: lazy <code>VolNetXWindowDataset</code>, single-pass <code>groupby</code>, <code>stride</code>/mid-run checkpointing, CLI Parquet + full flags, <code>scripts/build_volnetx_dataset.py</code>, eval script.</td><td>0 High review issues + bit-for-bit lazy vs. eager unit test.</td></tr>
+        <tr><td><strong>Phase 1</strong></td><td>Build leak-free 2005–2026 dataset to gitignored <code>data/processed/volnetx_v2_dataset.parquet</code>.</td><td>Verify zero cross-ticker leakage &amp; ETF <code>event_earnings_heat == 0.0</code>.</td></tr>
+        <tr><td><strong>Phase 2</strong></td><td>2-epoch M5 MPS hardware benchmark (<code>bs=256</code> vs <code>512</code>, <code>num_workers=0</code> vs <code>2</code>).</td><td>Confirm 0 MB SSD swap before full sweeps.</td></tr>
+        <tr><td><strong>Phase 3</strong></td><td>5-run controlled ablation sprint (<code>stride=2</code>): baseline, 1d-weighted MSE, Huber loss, wider <code>h=160</code>, and earnings-heat covariate-shift check.</td><td>Strict causal split: train ≤ <code>2023-11-30</code>, 30d embargo, val <code>2024-01-01..2025-06-30</code>.</td></tr>
+        <tr><td><strong>Phase 4</strong></td><td>Full-fidelity <code>stride=1</code> final training (50 epochs, cosine schedule, 3-seed stability check).</td><td>Best-val checkpoint saved incrementally on MPS.</td></tr>
+        <tr><td><strong>Phase 5–6</strong></td><td>Locked hold-out eval (<code>2025-11-01..2026</code>, strictly unseen by both legacy &amp; v2) → promotion PRs to <code>main</code> &amp; <code>streamlit_branch</code>.</td><td>Must pass accuracy, calibration, strict CPU load, &amp; &lt;3.5 MiB size gates.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>4. Concept Reference Guide</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Lazy Window-Indexed PyTorch <code>Dataset</code>:</strong> Instead of pre-materializing overlapping 3D windows <code>(N, W, F)</code> in memory, store contiguous 2D per-ticker arrays <code>(T, F)</code> and an <code>int32</code> index table of <code>(ticker_id, end_row)</code> pairs, slicing windows on demand with zero-copy views.</li>
+      <li><strong>Purged / Embargoed Temporal Validation:</strong> Inserting a 30-day gap between training and validation ensures that overlapping 15-day realized volatility targets and 10-day forecast horizons (<code>15 + 10 = 25 &lt; 30</code>) cannot leak boundary information across splits.</li>
+      <li><strong>Apple Silicon Unified Memory &amp; <code>mps</code>:</strong> CPU and GPU share one physical 16 GB pool. Keeping <code>pin_memory=False</code> and <code>float32</code> avoids redundant copies and numerical instability while saturating M5 GPU cores with <code>batch_size=256</code>.</li>
+      <li><strong>Covariate Shift in Sparse Event Features:</strong> Because Yahoo Finance only serves ~3–5 years of historical earnings dates, <code>event_earnings_heat</code> is identically zero in 2005–2020 training data and active in 2022–2026 validation data; explicit ablation isolates its true net contribution.</li>
+    </ul>
+  </div>
+
+  <h2>5. Planned Launch Command (After Phase 0 Approval)</h2>
+  <div class="card">
+    <pre><code>uv run volsense-train --data data/processed/volnetx_v2_dataset.parquet --method volnetx --device mps --window 65 --horizons 1 5 10 --val_start 2024-01-01 --val_end 2025-06-30 --embargo_days 30 --batch_size 256 --stride 1 --epochs 50 --patience 15 --lr 3e-4 --weight_decay 1e-3 --grad_clip 0.5 --cosine_schedule --seed 42 --save_dir models --version volnetx_v2</code></pre>
+  </div>
+</body>
+</html>

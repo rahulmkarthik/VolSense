@@ -31,6 +31,7 @@ CORE_MODULES = [
     "volsense_core.data.data_utils",
     "volsense_core.data.feature_engineering",
     "volsense_core.data.fetch",
+    "volsense_core.data.universe",
     "volsense_core.evaluation.evaluation",
     "volsense_core.evaluation.feature_selection",
     "volsense_core.evaluation.metrics",
@@ -38,30 +39,36 @@ CORE_MODULES = [
     "volsense_core.models",
     "volsense_core.models.garch_methods",
     "volsense_core.models.global_vol_forecaster",
+    "volsense_core.models.layers",
     "volsense_core.models.lstm_forecaster",
     "volsense_core.models.volnetx",
     "volsense_core.utils.checkpoint_utils",
+    "volsense_core.utils.device",
     "volsense_core.utils.scalers",
 ]
 
-# NOTE: volsense_inference.dashboard executes Streamlit UI at import time
-# and is intentionally excluded until Milestone 5 wraps it in main().
 INFERENCE_MODULES = [
     "volsense_inference",
     "volsense_inference.analytics",
     "volsense_inference.cli.forecast",
+    "volsense_inference.dashboard",
     "volsense_inference.forecast_engine",
     "volsense_inference.model_loader",
     "volsense_inference.persistence",
     "volsense_inference.predictor",
+    "volsense_inference.schemas",
     "volsense_inference.sector_mapping",
+    "volsense_inference.service",
     "volsense_inference.signal_engine",
+    "volsense_inference.ui",
+    "volsense_inference.ui.charts",
+    "volsense_inference.ui.tabs",
 ]
 
 
 @pytest.mark.parametrize("module_name", CORE_MODULES + INFERENCE_MODULES)
 def test_package_modules_importable(module_name: str) -> None:
-    """All core and non-UI inference modules import cleanly offline."""
+    """All core, inference, and dashboard UI modules import cleanly offline."""
     mod = importlib.import_module(module_name)
     assert mod is not None
 
@@ -119,10 +126,9 @@ def test_offline_guards_isolate_cache_and_block_network(tmp_path: Path) -> None:
     from volsense_core.data import data_utils, fetch
     from volsense_inference import persistence
 
-    assert fetch._DAILY_CACHE_DIR == tmp_path / "cache"
-    assert data_utils.DATA_CACHE == tmp_path / "data_cache"
-    assert persistence.ROOT_DIR == tmp_path / "cache_root"
-    assert persistence.LOG_DIR == tmp_path / "cache_root" / "logs"
+    assert fetch._get_daily_cache_dir() == tmp_path / "cache"
+    assert data_utils.get_cache_dir() == tmp_path / "cache"
+    assert persistence.get_cache_dir() == tmp_path / "cache"
 
     with pytest.raises(RuntimeError, match="Network calls are disabled"):
         yf.download("AAPL")

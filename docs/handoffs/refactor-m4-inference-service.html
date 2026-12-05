@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Milestone 4: Inference Service Layer, Signal Fixes &amp; Unified Persistence</title>
+  <style>
+    :root { --bg: #0f172a; --surface: #1e293b; --surface-alt: #162032; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --green: #4ade80; --amber: #fbbf24; --code-bg: #0b1220; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .container { max-width: 980px; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 1.5rem; margin-bottom: 2rem; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .badge.ok { background: rgba(74, 222, 128, 0.14); color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+    h1 { margin: 0.25rem 0 0.5rem; font-size: 1.85rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); margin: 0; }
+    h2 { margin-top: 2.25rem; margin-bottom: 0.75rem; font-size: 1.3rem; color: #f8fafc; border-left: 3px solid var(--accent); padding-left: 0.75rem; }
+    h3 { margin-top: 1.35rem; margin-bottom: 0.45rem; font-size: 1.05rem; color: #cbd5e1; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem 1.4rem; margin-bottom: 1.1rem; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.85rem; margin: 1rem 0 1.4rem; }
+    .kpi { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
+    .kpi .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi .value { font-size: 1.35rem; font-weight: 700; margin-top: 0.2rem; color: var(--green); }
+    .kpi .value.info { color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; margin: 0.75rem 0; }
+    th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.87em; background: var(--code-bg); padding: 0.12rem 0.35rem; border-radius: 4px; color: #bae6fd; }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.1rem; overflow-x: auto; font-size: 0.86rem; line-height: 1.5; color: #e2e8f0; }
+    pre code { background: none; padding: 0; color: inherit; }
+    ul { padding-left: 1.25rem; margin: 0.5rem 0; }
+    li { margin-bottom: 0.45rem; }
+    .cmd-box { background: #06101f; border: 1px solid var(--accent); border-radius: 8px; padding: 1rem 1.15rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.92rem; color: #7dd3fc; overflow-x: auto; }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge-row">
+        <span class="badge">Milestone 4</span>
+        <span class="badge">Branch: refactor/v2-architecture</span>
+        <span class="badge ok">95 / 95 CPU Tests Passed (+1 MPS)</span>
+        <span class="badge ok">ruff check: 0 Errors</span>
+        <span class="badge ok">Pass 3 Audit: 0 High / 0 Medium</span>
+      </div>
+      <h1>VolSense Milestone 4: Inference Service Layer, Signal Fixes &amp; Unified Persistence</h1>
+      <p class="subtitle">Restored all 8 trading signal regimes via live momentum retention, hardened checkpoint loading &amp; prediction, consolidated atomic persistence with compact realized-vol history, and introduced a Pydantic-typed <code>VolSenseService</code>.</p>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="label">Offline Suite</div><div class="value">95 / 95 Pass</div></div>
+      <div class="kpi"><div class="label">Reachable Regimes</div><div class="value">8 / 8 Active</div></div>
+      <div class="kpi"><div class="label">Shipped Models</div><div class="value info">v109 / v507 / volnetx</div></div>
+      <div class="kpi"><div class="label">Pass 3 Audit</div><div class="value info">0 High / 0 Med</div></div>
+    </div>
+
+    <h2>1. Plain-English Summary</h2>
+    <div class="card">
+      <p>
+        Before Milestone 4, live inference suffered from a silent quant bug: <code>build_dataset()</code> stripped <code>close</code>, so <code>Forecast.run()</code> always zeroed <code>momentum_5d</code>/<code>10d</code>/<code>20d</code>, rendering 5 of the 7 trading signal regimes permanently unreachable. Checkpoint loading relied on a CWD/parent heuristic (<code>../models</code>), swallowed scaler failures silently, omitted `v109`'s pickled scalers, and daily caching wrote non-atomically to a separate <code>logs/</code> folder without realized-vol history (disabling Tab 2 charts on cache load).
+      </p>
+      <p>
+        Milestone 4 encapsulates the entire serving stack behind a headless, Pydantic v2–typed <strong><code>VolSenseService</code></strong> ready for Milestone 5's refactored Streamlit UI (or a future FastAPI backend): <code>Forecast</code> requests <code>keep_price=True</code> so all 8 trading regimes fire cleanly, <code>model_loader</code> uses deterministic path / <code>VOLSENSE_MODELS_DIR</code> resolution with <code>weights_only=True</code> and strict <code>state_dict</code> checks, <code>DailyCacheManager</code> writes strict RFC 8259 JSON atomically under unified <code>VOLSENSE_CACHE_DIR</code> alongside compact trailing realized-vol history, and <code>volsense-forecast</code> defaults to <code>volnetx</code> routed through <code>VolSenseService</code>.
+      </p>
+    </div>
+
+    <h2>2. Changes &amp; Verification Evidence</h2>
+    <div class="card">
+      <table>
+        <thead><tr><th>File</th><th>Action</th><th>Key Improvements</th></tr></thead>
+        <tbody>
+          <tr><td><code>volsense_inference/schemas.py</code></td><td>Created</td><td>Pydantic v2 models (<code>ForecastConfig</code>, <code>RealizedVolPoint</code>, <code>TickerForecast</code>, <code>SignalRecord</code>, <code>UniverseSnapshot</code>) with strict finite-float JSON validation and typed DataFrame/history accessors.</td></tr>
+          <tr><td><code>volsense_inference/model_loader.py</code></td><td>Refactored</td><td>Replaced CWD/parent heuristic with deterministic <code>resolve_models_dir()</code> + <code>VOLSENSE_MODELS_DIR</code> + <code>discover_models()</code>; enabled <code>mps</code> + <code>weights_only=True</code> + <code>strict=True</code> validation; restored all 109 legacy scalers for <code>v109</code>; enabled portable <code>BaseLSTM</code> reloading.</td></tr>
+          <tr><td><code>volsense_inference/predictor.py</code></td><td>Fixed</td><td>Logged scaler failures instead of bare <code>pass</code>; eliminated caller <code>df</code> mutation; added <code>NaN</code>/<code>±inf</code> input sanitization, duplicate-date deduplication, device alignment, and <code>BaseLSTM</code> <code>y_mean</code>/<code>y_std</code> de-standardization.</td></tr>
+          <tr><td><code>volsense_inference/forecast_engine.py</code></td><td>Fixed</td><td>Requested <code>keep_price=True</code> from <code>build_dataset()</code> to populate <code>momentum_{5d,10d,20d}</code>; normalized uppercase tickers; removed top-level matplotlib coupling (lazy headless <code>plot()</code>).</td></tr>
+          <tr><td><code>volsense_inference/signal_engine.py</code> &amp; <code>analytics.py</code></td><td>Fixed</td><td>Removed duplicate <code>classify_position</code> pass; resolved <code>"volnetx"</code> sector map; fixed per-<code>(date, ticker)</code> term spread &amp; <code>plot_top_sectors(horizon=...)</code> filtering; fixed single-ticker <code>Analytics</code> z-score (0.0 instead of +5M&sigma;); guarded all plots behind <code>show=False</code>.</td></tr>
+          <tr><td><code>volsense_inference/persistence.py</code></td><td>Refactored</td><td>Unified cache directory on <code>VOLSENSE_CACHE_DIR</code>; implemented atomic temp-file + <code>os.replace</code> RFC 8259 JSON writes; added <code>store_snapshot()</code>/<code>load_snapshot()</code> with compact realized-vol history and mtime-based cross-process refresh.</td></tr>
+          <tr><td><code>volsense_inference/service.py</code></td><td>Created</td><td><code>VolSenseService</code> orchestrating model discovery, cached universe hydration (1 atomic write instead of 507x loop), subset-safe <code>forecast_tickers()</code>, <code>query_signals()</code>, and <code>describe_ticker()</code>.</td></tr>
+          <tr><td><code>volsense_inference/cli/forecast.py</code></td><td>Updated</td><td>Changed default model from <code>"v5c"</code> to <code>"volnetx"</code>, routed through <code>VolSenseService</code>, highlighted <code>--horizon</code>, and created parent dirs for <code>--save</code>.</td></tr>
+          <tr><td><code>pyproject.toml</code>, <code>uv.lock</code>, <code>requirements-streamlit.txt</code></td><td>Updated</td><td>Added <code>pydantic&gt;=2.0</code> (resolved <code>2.14.4</code>).</td></tr>
+          <tr><td><code>tests/test_inference_and_signals.py</code></td><td>Created</td><td>18 offline tests proving all 8 regimes reachable, <code>v109</code>/<code>v507</code>/<code>volnetx</code>/<code>BaseLSTM</code> loading, non-mutation &amp; de-standardization, atomic snapshot persistence, and end-to-end mocked <code>VolSenseService</code> + CLI.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Verification &amp; Multi-Pass Adversarial Reviews</h3>
+    <div class="card">
+      <pre><code>$ uv run ruff check volsense_core/ volsense_inference/ tests/ --exclude volsense_inference/dashboard.py
+All checks passed!
+
+$ uv run pytest -v
+95 passed, 1 skipped (MPS skipped only in sandbox) in 13.88s</code></pre>
+      <ul>
+        <li><strong>Pass 1 &amp; Pass 2 (Adversarial Review):</strong> Caught and fixed 4 High and 7 Medium issues before commit (<code>BaseLSTM</code> target de-standardization in <code>predict_single</code>, subset forecasts clobbering cached full-universe snapshots, <code>v109</code> bundle scaler loading, single-ticker <code>Analytics</code> multi-million-sigma z-score, stale cross-process <code>get_daily_cache()</code> handles, <code>NaN</code>/<code>inf</code> input &amp; JSON leaks, <code>plot_top_sectors</code> horizon filter, <code>VOLSENSE_MODELS_DIR</code> precedence, lowercase ticker normalization, and CLI <code>--horizon</code> output).</li>
+        <li><strong>Pass 3 (Fresh-Context Post-Fix Audit):</strong> Empirically verified every fix and all 3 shipped checkpoints (<code>v109</code>, <code>v507</code>, <code>volnetx</code>) — returned <strong>0 High, 0 Medium</strong> (and the 3 remaining Low edge cases were polished before commit).</li>
+      </ul>
+    </div>
+
+    <h2>3. Concept Reference Guide</h2>
+    <div class="card">
+      <table>
+        <thead><tr><th>Concept</th><th>Why It Matters Here</th><th>Key Terms</th></tr></thead>
+        <tbody>
+          <tr><td><strong>UI / Service Boundary with Pydantic</strong></td><td>Validating forecasts, signals, and compact histories through typed Pydantic v2 models decouples Streamlit from ML runtime internals and makes adding a REST/FastAPI layer trivial later.</td><td>Pydantic v2 <code>BaseModel</code>, DTO, Service Layer Pattern</td></tr>
+          <tr><td><strong>Atomic File Writes (<code>mkstemp</code> + <code>os.replace</code>)</strong></td><td>Writing directly over a JSON cache risks half-written corrupted files on crash or concurrent access; writing to a sibling temp file, fsyncing, and atomically renaming guarantees consistency.</td><td>POSIX atomic rename, <code>os.fsync</code>, <code>os.replace</code></td></tr>
+          <tr><td><strong>Safe PyTorch Loading (<code>weights_only=True</code>, <code>strict=True</code>)</strong></td><td>Restricts deserialization to tensors (preventing arbitrary pickle code execution) and catches architecture/dimension mismatches loudly instead of masking them with random uninitialized weights.</td><td><code>torch.load(weights_only=True)</code>, <code>strict=True</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Manual Test Command</h2>
+    <div class="cmd-box">uv run ruff check volsense_core/ volsense_inference/ tests/ --exclude volsense_inference/dashboard.py &amp;&amp; uv run pytest -v</div>
+
+    <footer>
+      Generated for VolSense Milestone 4 (<code>refactor/v2-architecture</code>). Next: Milestone 5 (Streamlit Dashboard Refactor &amp; <code>AppTest</code> Verification).
+    </footer>
+  </div>
+</body>
+</html>

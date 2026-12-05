@@ -32,7 +32,6 @@ def pytest_configure(config: pytest.Config) -> None:
     global _SESSION_TEMP_ROOT
     _SESSION_TEMP_ROOT = Path(tempfile.mkdtemp(prefix="volsense_pytest_"))
     os.environ["VOLSENSE_CACHE_DIR"] = str(_SESSION_TEMP_ROOT / "cache")
-    os.environ["VOLSENSE_DATA"] = str(_SESSION_TEMP_ROOT / "data_cache")
     os.environ["VOLSENSE_CACHE_ROOT"] = str(_SESSION_TEMP_ROOT / "cache_root")
     os.environ.setdefault("MPLBACKEND", "Agg")
 
@@ -128,22 +127,19 @@ def make_synthetic_macro_df(
 def isolate_volsense_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolate VolSense cache env vars and import-time module globals per test."""
     cache_dir = tmp_path / "cache"
-    data_cache = tmp_path / "data_cache"
     cache_root = tmp_path / "cache_root"
-    data_cache.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setenv("VOLSENSE_CACHE_DIR", str(cache_dir))
-    monkeypatch.setenv("VOLSENSE_DATA", str(data_cache))
     monkeypatch.setenv("VOLSENSE_CACHE_ROOT", str(cache_root))
 
     if "volsense_core.data.fetch" in sys.modules:
-        monkeypatch.setattr(sys.modules["volsense_core.data.fetch"], "_DAILY_CACHE_DIR", cache_dir)
+        monkeypatch.setattr(sys.modules["volsense_core.data.fetch"], "_DAILY_CACHE_DIR", None)
     if "volsense_core.data.data_utils" in sys.modules:
-        monkeypatch.setattr(sys.modules["volsense_core.data.data_utils"], "DATA_CACHE", data_cache)
+        monkeypatch.setattr(sys.modules["volsense_core.data.data_utils"], "DATA_CACHE", None)
     if "volsense_inference.persistence" in sys.modules:
         persistence_mod = sys.modules["volsense_inference.persistence"]
-        monkeypatch.setattr(persistence_mod, "ROOT_DIR", cache_root)
-        monkeypatch.setattr(persistence_mod, "LOG_DIR", cache_root / "logs")
+        monkeypatch.setattr(persistence_mod, "CACHE_DIR_OVERRIDE", None)
+        persistence_mod._daily_caches.clear()
 
     return tmp_path
 

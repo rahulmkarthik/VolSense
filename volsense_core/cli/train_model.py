@@ -1,40 +1,28 @@
 #!/usr/bin/env python3
-"""
-VolSense CLI — Train Model Utility
-----------------------------------
-Command-line interface for training VolSense models
-(LSTM, Global LSTM, or GARCH family) directly from datasets.
+"""VolSense CLI — Train Model Utility.
 
-Example:
-    volsense-train --method global_lstm --data data/volsense_dataset.csv \
-        --epochs 15 --window 40 --horizons 1 5 10 --val_start 2023-01-01 \
-        --save_dir models --device cuda
+Command-line interface for training VolSense models (BaseLSTM, GlobalVolForecaster,
+VolNetX, or GARCH family) directly from datasets and saving complete portable checkpoints.
 """
+
+from __future__ import annotations
 
 import argparse
-import sys
 import os
-import pandas as pd
+import pickle
+import sys
 from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
 from volsense_core.forecaster_core import VolSenseForecaster
+from volsense_core.utils.device import resolve_device
 
 
-# ============================================================
-# 🧩 Argument Parser
-# ============================================================
-def parse_args():
-    """
-    Parse CLI arguments for training VolSense models.
-
-    Defines flags for data path, model method, window, horizons, extra features,
-    validation start, epochs, learning rate, dropout, device, save directory, and version tag.
-
-    :return: Parsed arguments namespace with attributes matching CLI flags.
-    :rtype: argparse.Namespace
-    """
-    parser = argparse.ArgumentParser(
-        description="Train VolSense volatility forecasting models."
-    )
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for training VolSense models."""
+    parser = argparse.ArgumentParser(description="Train VolSense volatility forecasting models.")
 
     parser.add_argument(
         "--data",
@@ -46,7 +34,7 @@ def parse_args():
         "--method",
         type=str,
         default="global_lstm",
-        choices=["lstm", "global_lstm", "garch", "egarch", "gjr"],
+        choices=["lstm", "global_lstm", "volnetx", "garch", "egarch", "gjr"],
         help="Model architecture to train.",
     )
     parser.add_argument("--window", type=int, default=30, help="Lookback window size.")
@@ -64,20 +52,30 @@ def parse_args():
         help="Optional list of extra feature column names (e.g. vol_3d vol_10d vol_ratio).",
     )
     parser.add_argument(
+        "--target_col",
+        type=str,
+        default=None,
+        help="Optional target column override (default: model-specific target).",
+    )
+    parser.add_argument(
         "--val_start",
         type=str,
         default="2023-01-01",
         help="Validation start date (YYYY-MM-DD).",
     )
     parser.add_argument("--epochs", type=int, default=15, help="Training epochs.")
+    parser.add_argument("--batch_size", type=int, default=128, help="Mini-batch size.")
     parser.add_argument("--lr", type=float, default=5e-4, help="Learning rate.")
     parser.add_argument("--dropout", type=float, default=0.2, help="Dropout rate.")
+    parser.add_argument("--hidden_dim", type=int, default=None, help="Optional LSTM hidden size.")
+    parser.add_argument("--num_layers", type=int, default=None, help="Optional LSTM layer count.")
+    parser.add_argument("--seed", type=int, default=None, help="Optional deterministic RNG seed.")
     parser.add_argument(
         "--device",
         type=str,
         default="cpu",
-        choices=["cpu", "cuda"],
-        help="Device to train on.",
+        choices=["auto", "cpu", "cuda", "mps"],
+        help="Compute device ('auto', 'cpu', 'cuda', or 'mps').",
     )
     parser.add_argument(
         "--save_dir",
@@ -89,33 +87,23 @@ def parse_args():
         "--version",
         type=str,
         default=datetime.now().strftime("%Y%m%d"),
-        help="Optional model version tag (default: date).",
+        help="Optional model version tag (default: YYYYMMDD).",
+    )
+    parser.add_argument(
+        "--save_legacy_pickles",
+        action="store_true",
+        help="Also emit legacy .full.pkl and _bundle.pkl alongside portable .pth + .meta.json.",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-# ============================================================
-# 🚀 Main Entry
-# ============================================================
-def main():
-    """
-    Main entry point for the volsense-train CLI.
+def main(argv: list[str] | None = None) -> None:
+    """Main entry point for the ``volsense-train`` CLI."""
+    args = parse_args(argv)
+    resolved_device = str(resolve_device(args.device))
+    print(f"\n🚀 Starting VolSense training (method={args.method}, device={resolved_device})")
 
-    Loads a dataset CSV, initializes a VolSenseForecaster according to CLI args,
-    trains the selected model (LSTM, Global LSTM, or GARCH family), and saves
-    a checkpoint to the specified directory.
-
-    :raises SystemExit: If the dataset path is missing/invalid or required columns are absent.
-    :return: None
-    :rtype: None
-    """
-    args = parse_args()
-    print(
-        f"\n🚀 Starting VolSense training (method={args.method}, device={args.device})"
-    )
-
-    # --- Load dataset ---
     if not os.path.exists(args.data):
         print(f"❌ Dataset not found: {args.data}")
         sys.exit(1)
@@ -125,43 +113,56 @@ def main():
         print("❌ Dataset must include 'date' and 'ticker' columns.")
         sys.exit(1)
 
-    # --- Initialize Forecaster ---
+    # Auto-derive realized_vol_log for minimal CSVs that only supply realized_vol
+    if (
+        args.method in ("global_lstm", "volnetx")
+        and (args.target_col is None or args.target_col == "realized_vol_log")
+        and "realized_vol_log" not in df.columns
+        and "realized_vol" in df.columns
+    ):
+        df["realized_vol_log"] = np.log(df["realized_vol"].astype(float).clip(lower=0.0) + 1e-6)
+
+    extra_kwargs: dict[str, object] = {
+        "window": args.window,
+        "horizons": args.horizons,
+        "val_start": args.val_start,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "lr": args.lr,
+        "dropout": args.dropout,
+        "extra_features": args.extra_features,
+        "seed": args.seed,
+    }
+    if args.target_col is not None:
+        extra_kwargs["target_col"] = args.target_col
+    if args.hidden_dim is not None:
+        extra_kwargs["hidden_dim"] = args.hidden_dim
+    if args.num_layers is not None:
+        extra_kwargs["num_layers"] = args.num_layers
+
     forecaster = VolSenseForecaster(
         method=args.method,
-        device=args.device,
-        window=args.window,
-        horizons=args.horizons,
-        val_start=args.val_start,
-        epochs=args.epochs,
-        lr=args.lr,
-        dropout=args.dropout,
-        extra_features=args.extra_features,
+        device=resolved_device,
+        **extra_kwargs,
     )
 
-    # --- Train ---
-    model = forecaster.fit(df)
+    forecaster.fit(df)
     print(f"✅ Training complete for method={args.method}")
 
-    # --- Save checkpoint ---
     os.makedirs(args.save_dir, exist_ok=True)
-    ckpt_name = f"volsense_{args.method}_{args.version}"
-    save_path = os.path.join(args.save_dir, ckpt_name)
-
-    try:
-        if args.method in ["lstm", "global_lstm"]:
-            # torch save or bundle pickle handled in forecaster.fit internally
-            import torch
-
-            torch.save(model.model.state_dict(), save_path + ".pth")
-        else:
-            # GARCH models saved as pickle
-            import pickle
-
-            with open(save_path + ".pkl", "wb") as f:
-                pickle.dump(model.model, f)
-        print(f"💾 Model saved to {save_path}")
-    except Exception as e:
-        print(f"⚠️ Save failed: {e}")
+    if args.method in ("lstm", "global_lstm", "volnetx"):
+        forecaster.save(
+            save_dir=args.save_dir,
+            version=args.version,
+            device=resolved_device,
+            save_legacy_pickles=args.save_legacy_pickles,
+        )
+    else:
+        ckpt_name = f"volsense_{args.method}_{args.version}.pkl"
+        save_path = os.path.join(args.save_dir, ckpt_name)
+        with open(save_path, "wb") as f:
+            pickle.dump(forecaster.model, f)
+        print(f"💾 GARCH model saved to {save_path}")
 
     print("\n🎯 All done! Ready for inference via volsense-forecast CLI.\n")
 

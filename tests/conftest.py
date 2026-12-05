@@ -138,8 +138,8 @@ def isolate_volsense_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
         monkeypatch.setattr(sys.modules["volsense_core.data.data_utils"], "DATA_CACHE", None)
     if "volsense_inference.persistence" in sys.modules:
         persistence_mod = sys.modules["volsense_inference.persistence"]
-        monkeypatch.setattr(persistence_mod, "ROOT_DIR", cache_root)
-        monkeypatch.setattr(persistence_mod, "LOG_DIR", cache_root / "logs")
+        monkeypatch.setattr(persistence_mod, "CACHE_DIR_OVERRIDE", None)
+        persistence_mod._daily_caches.clear()
 
     return tmp_path
 

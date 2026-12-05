@@ -57,7 +57,9 @@ INFERENCE_MODULES = [
     "volsense_inference.model_loader",
     "volsense_inference.persistence",
     "volsense_inference.predictor",
+    "volsense_inference.schemas",
     "volsense_inference.sector_mapping",
+    "volsense_inference.service",
     "volsense_inference.signal_engine",
 ]
 
@@ -124,8 +126,7 @@ def test_offline_guards_isolate_cache_and_block_network(tmp_path: Path) -> None:
 
     assert fetch._get_daily_cache_dir() == tmp_path / "cache"
     assert data_utils.get_cache_dir() == tmp_path / "cache"
-    assert persistence.ROOT_DIR == tmp_path / "cache_root"
-    assert persistence.LOG_DIR == tmp_path / "cache_root" / "logs"
+    assert persistence.get_cache_dir() == tmp_path / "cache"
 
     with pytest.raises(RuntimeError, match="Network calls are disabled"):
         yf.download("AAPL")

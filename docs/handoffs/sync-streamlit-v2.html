@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Selective Sync to streamlit_branch (v2 Architecture)</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 2rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6; max-width: 1080px; margin-inline: auto;
+    }
+    h1, h2, h3 { color: #fff; margin-top: 1.8rem; }
+    h1 { font-size: 1.9rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+    h2 { font-size: 1.35rem; color: var(--accent); }
+    .badge {
+      display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.8rem;
+      font-weight: 600; margin-right: 0.4rem; border: 1px solid var(--border);
+    }
+    .badge.green { background: rgba(63,185,80,0.15); color: var(--green); border-color: rgba(63,185,80,0.4); }
+    .badge.blue { background: rgba(88,166,255,0.15); color: var(--accent); border-color: rgba(88,166,255,0.4); }
+    .badge.purple { background: rgba(188,140,255,0.15); color: var(--purple); border-color: rgba(188,140,255,0.4); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.25rem 1.5rem; margin: 1rem 0;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 0.8rem 0; font-size: 0.92rem; }
+    th, td { padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      background: rgba(110,118,129,0.2); padding: 0.15rem 0.35rem; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em;
+    }
+    pre {
+      background: #090c10; border: 1px solid var(--border); border-radius: 8px;
+      padding: 1rem; overflow-x: auto; font-size: 0.88rem;
+    }
+    pre code { background: transparent; padding: 0; }
+    ul { padding-left: 1.3rem; }
+    li { margin-bottom: 0.35rem; }
+  </style>
+</head>
+<body>
+  <h1>VolSense — Selective Sync to <code>streamlit_branch</code> (v2 Architecture)</h1>
+  <div>
+    <span class="badge green">Ready for PR Review</span>
+    <span class="badge blue">Head: sync/streamlit-v2</span>
+    <span class="badge purple">Base: streamlit_branch</span>
+    <span class="badge green">Streamlit Cloud Verified</span>
+  </div>
+
+  <h2>1. Plain-English Summary</h2>
+  <div class="card">
+    <p>
+      The live Streamlit Community Cloud app deploys from <code>streamlit_branch</code>. This branch
+      (<code>sync/streamlit-v2</code>) selectively brings all five completed milestones of the VolSense v2
+      refactor onto <code>streamlit_branch</code> while preserving every Streamlit Community Cloud deployment
+      requirement:
+    </p>
+    <ul>
+      <li><strong>Zero-downtime Streamlit Cloud compatibility:</strong> Preserves <code>.streamlit/config.toml</code> and all shipped model checkpoints (<code>models/volnetx.*</code>, <code>v507.*</code>, <code>v109.*</code>), keeps <em>both</em> <code>requirements.txt</code> and <code>requirements-streamlit.txt</code> synced identically (including <code>pydantic>=2.0</code> and <code>streamlit>=1.50</code> without heavy dev/CUDA packages), and retains the script-only repo-root bootstrap in <code>volsense_inference/dashboard.py</code> so non-editable cloud launches succeed.</li>
+      <li><strong>Data leakage &amp; signal fixes live in production:</strong> Fixes cross-ticker rolling/EWM leakage, collision-free fetch caching, and restores all 8 trading signal regimes (<code>BUY_DIP</code>, <code>LONG_EQUITY</code>, <code>LONG_VOL_TREND</code>, <code>FADE_RALLY</code>, <code>DEFENSIVE</code>, <code>SHORT_VOL</code>, <code>LONG_TAIL_HEDGE</code>, <code>NEUTRAL</code>).</li>
+      <li><strong>Faster, richer Streamlit UI:</strong> Replaces the 507x per-ticker JSON write loop with a single atomic <code>UniverseSnapshot</code> write, restores Tab 2 interactive Plotly realized-vol + multi-horizon term-structure charts and <code>Analytics.describe()</code> on cache load, replaces the free-text model box with checkpoint auto-discovery, and fixes Sector Deep Dive so all 16+ canonical V507 sectors (including <code>Technology</code>) are reachable.</li>
+    </ul>
+  </div>
+
+  <h2>2. Selective Sync Scope &amp; Verification Evidence</h2>
+  <div class="card">
+    <table>
+      <thead>
+        <tr><th>Area</th><th>Action on <code>sync/streamlit-v2</code></th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>volsense_core/</code> &amp; <code>volsense_inference/</code></td><td>Synced complete v2 Milestones 2–5 codebase (decoupled universe, leak-free features/training, Apple Silicon MPS, Pydantic <code>VolSenseService</code>, modular <code>ui/</code>, thin <code>dashboard.py</code>).</td></tr>
+        <tr><td><code>requirements.txt</code> &amp; <code>requirements-streamlit.txt</code></td><td>Synced 1:1 with minimal CPU-safe Streamlit Cloud dependencies (<code>pydantic>=2.0</code>, <code>streamlit>=1.50</code>, <code>pyarrow>=14.0</code>, <code>torch>=2.2</code>) so Streamlit Cloud succeeds regardless of which manifest path is configured.</td></tr>
+        <tr><td><code>.streamlit/config.toml</code> &amp; <code>models/</code></td><td>Preserved untouched from <code>streamlit_branch</code>; shipped <code>volnetx</code>, <code>v507</code>, and <code>v109</code> checkpoints verified loadable with <code>strict=True</code>.</td></tr>
+        <tr><td><code>pyproject.toml</code>, <code>.python-version</code>, <code>tests/</code></td><td>Synced reproducible Python 3.11+ metadata and full 111-test offline + headless <code>AppTest</code> suite; intentionally omitted <code>uv.lock</code> on <code>streamlit_branch</code> so Streamlit Community Cloud installs from <code>requirements.txt</code> instead of pulling Linux CUDA wheels; removed tracked <code>dist/</code> binaries and 4 orphaned <code>src/*</code> gitlinks.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Verification Results</h3>
+    <ul>
+      <li><strong>Lint:</strong> <code>uv run ruff check .</code> → <strong>All checks passed (0 errors)</strong>.</li>
+      <li><strong>Tests:</strong> <code>uv run pytest -v</code> → <strong>110 passed, 1 skipped</strong> (including 11 headless Streamlit <code>AppTest</code> &amp; non-editable script bootstrap tests).</li>
+      <li><strong>Deployment Adversarial Review:</strong> Verified 0 High issues for Streamlit Community Cloud runtime, manifest parity, and shipped checkpoint compatibility.</li>
+    </ul>
+  </div>
+
+  <h2>3. Concept Reference Guide</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Streamlit Community Cloud Dependency Discovery:</strong> By default, Streamlit Cloud installs root <code>requirements.txt</code> unless a custom path (like <code>requirements-streamlit.txt</code>) is configured in app settings. Keeping both manifests synchronized on <code>streamlit_branch</code> eliminates configuration drift.</li>
+      <li><strong>Selective Branch Synchronization via PR:</strong> Branching from <code>origin/streamlit_branch</code> and landing v2 changes through a dedicated PR keeps deployment history auditable and respects human-gated releases.</li>
+    </ul>
+  </div>
+
+  <h2>4. 1-Line Manual Test Command</h2>
+  <div class="card">
+    <pre><code>uv run ruff check . &amp;&amp; uv run pytest -v &amp;&amp; uv run streamlit run volsense_inference/dashboard.py</code></pre>
+  </div>
+</body>
+</html>

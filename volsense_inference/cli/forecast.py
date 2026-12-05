@@ -1,29 +1,21 @@
 #!/usr/bin/env python3
-"""
-VolSense CLI — Forecast Interface
-----------------------------------
-Command-line tool for running volatility forecasts
-using pretrained global VolSense models.
+"""VolSense CLI — Forecast Interface.
 
-Example:
-    volsense-forecast --tickers AAPL MSFT --model v3 --horizon 5 --plot
+Command-line tool for running volatility forecasts using pretrained VolSense models
+via :class:`volsense_inference.service.VolSenseService`.
 """
+
+from __future__ import annotations
 
 import argparse
 import sys
-from volsense_inference.forecast_engine import Forecast
+from pathlib import Path
+
+from volsense_inference.service import VolSenseService
 
 
-def parse_args():
-    """
-    Parse CLI arguments for VolSense forecasts.
-
-    Defines flags for tickers, model version, checkpoints directory, display horizon,
-    plotting, and optional CSV save path.
-
-    :return: Parsed arguments namespace with keys: tickers, model, checkpoints_dir, horizon, plot, save.
-    :rtype: argparse.Namespace
-    """
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for VolSense forecasts."""
     parser = argparse.ArgumentParser(
         description="Run volatility forecasts using pretrained VolSense models."
     )
@@ -36,75 +28,85 @@ def parse_args():
     )
     parser.add_argument(
         "--model",
-        default="v5c",
-        help="Model version identifier (matches .pth / .pkl / .json files).",
+        default="volnetx",
+        help="Model version identifier (default: volnetx).",
     )
     parser.add_argument(
         "--checkpoints_dir",
-        default="models",
-        help="Path to directory containing trained checkpoints.",
+        default=None,
+        help="Directory containing trained checkpoints (default: VOLSENSE_MODELS_DIR or models/).",
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "cuda", "mps"],
+        help="Compute device for inference (default: auto).",
     )
     parser.add_argument(
         "--horizon",
         type=int,
         default=10,
-        help="Forecast horizon to display (1, 5, 10, etc.).",
+        help="Forecast horizon to highlight (1, 5, 10, etc.).",
     )
     parser.add_argument(
-        "--plot",
+        "--use_cache",
         action="store_true",
-        help="If set, generates forecast visualization(s).",
+        help="Reuse today's cached snapshot when all requested tickers are present.",
     )
     parser.add_argument(
-        "--save", default=None, help="Optional path to save forecast results as CSV."
+        "--save",
+        default=None,
+        help="Optional path to save forecast results as CSV.",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main():
-    """
-    Run the volsense-forecast CLI.
+def main(argv: list[str] | None = None) -> None:
+    """Run the ``volsense-forecast`` CLI via :class:`VolSenseService`."""
+    args = parse_args(argv)
 
-    Initializes the Forecast engine, generates forecasts for the requested tickers,
-    optionally saves results to CSV, and renders per-ticker plots.
-
-    :raises SystemExit: If forecasting fails or no results are produced.
-    :return: None
-    :rtype: None
-    """
-    args = parse_args()
-
-    print(f"\n🚀 Initializing VolSense Forecast (model={args.model})")
-    fcast = Forecast(model_version=args.model, checkpoints_dir=args.checkpoints_dir)
+    print(f"\n🚀 Initializing VolSense Forecast (model={args.model}, device={args.device})")
+    service = VolSenseService(
+        checkpoints_dir=args.checkpoints_dir,
+        device=args.device,
+    )
 
     try:
-        preds = fcast.run(args.tickers)
+        snapshot = service.forecast_tickers(
+            tickers=args.tickers,
+            model_version=args.model,
+            use_cache=args.use_cache,
+        )
+        preds = snapshot.to_predictions_df()
         if preds.empty:
             print("⚠️ No valid forecasts were generated.")
             sys.exit(1)
 
-        # Display results
         print("\n📊 Forecast Results (realized first):")
         ordered_cols = (
             ["ticker", "realized_vol"]
             + [c for c in preds.columns if c.startswith("pred_vol_")]
-            + [c for c in ["vol_diff", "vol_direction"] if c in preds.columns]
+            + [
+                c
+                for c in ["vol_diff", "vol_direction", "momentum_5d", "momentum_20d"]
+                if c in preds.columns
+            ]
         )
         print(preds[ordered_cols].to_string(index=False))
 
-        # Optional: Save to CSV
+        print(f"\n🎯 Highlighted Horizon ({args.horizon}d):")
+        for tkr in preds["ticker"].tolist():
+            print("  " + service.describe_ticker(snapshot, str(tkr), horizon=args.horizon))
+
         if args.save:
-            preds.to_csv(args.save, index=False)
-            print(f"\n💾 Results saved to {args.save}")
+            save_path = Path(args.save)
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            preds.to_csv(save_path, index=False)
+            print(f"\n💾 Results saved to {save_path}")
 
-        # Optional: Plot
-        if args.plot:
-            for tkr in args.tickers:
-                fcast.plot(tkr)
-
-    except Exception as e:
-        print(f"\n❌ Forecast failed due to: {e}")
+    except Exception as exc:
+        print(f"\n❌ Forecast failed due to: {exc}")
         sys.exit(1)
 
 

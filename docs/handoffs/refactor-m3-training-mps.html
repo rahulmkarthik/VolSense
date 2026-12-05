@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Milestone 3: Training Integrity, Apple Silicon MPS &amp; Portable Checkpoints</title>
+  <style>
+    :root {
+      --bg: #0f172a; --surface: #1e293b; --surface-alt: #162032; --border: #334155;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --green: #4ade80;
+      --amber: #fbbf24; --code-bg: #0b1220;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .container { max-width: 980px; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 1.5rem; margin-bottom: 2rem; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .badge.ok { background: rgba(74, 222, 128, 0.14); color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+    .badge.warn { background: rgba(251, 191, 36, 0.14); color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+    h1 { margin: 0.25rem 0 0.5rem; font-size: 1.85rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); margin: 0; }
+    h2 { margin-top: 2.25rem; margin-bottom: 0.75rem; font-size: 1.3rem; color: #f8fafc; border-left: 3px solid var(--accent); padding-left: 0.75rem; }
+    h3 { margin-top: 1.35rem; margin-bottom: 0.45rem; font-size: 1.05rem; color: #cbd5e1; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem 1.4rem; margin-bottom: 1.1rem; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.85rem; margin: 1rem 0 1.4rem; }
+    .kpi { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
+    .kpi .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi .value { font-size: 1.35rem; font-weight: 700; margin-top: 0.2rem; color: var(--green); }
+    .kpi .value.info { color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; margin: 0.75rem 0; }
+    th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.87em; background: var(--code-bg); padding: 0.12rem 0.35rem; border-radius: 4px; color: #bae6fd; }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.1rem; overflow-x: auto; font-size: 0.86rem; line-height: 1.5; color: #e2e8f0; }
+    pre code { background: none; padding: 0; color: inherit; }
+    ul, ol { padding-left: 1.25rem; margin: 0.5rem 0; }
+    li { margin-bottom: 0.45rem; }
+    .cmd-box { background: #06101f; border: 1px solid var(--accent); border-radius: 8px; padding: 1rem 1.15rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.92rem; color: #7dd3fc; overflow-x: auto; }
+    footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge-row">
+        <span class="badge">Milestone 3</span>
+        <span class="badge">Branch: refactor/v2-architecture</span>
+        <span class="badge ok">76 / 76 pytest Passed (incl. Apple Silicon MPS)</span>
+        <span class="badge ok">ruff check volsense_core/ tests/: 0 Errors</span>
+        <span class="badge ok">Pass 3 Audit: 0 High / 0 Medium</span>
+      </div>
+      <h1>VolSense Milestone 3: Training/Backtest Integrity, Apple Silicon <code>mps</code> &amp; Portable Checkpoints</h1>
+      <p class="subtitle">Eliminated scaler/embargo/target/GARCH look-ahead leakage, enabled Apple Silicon Metal GPU training with deterministic seeding, standardized portable <code>.pth + .meta.json</code> checkpoints, and made core evaluation headless-safe.</p>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="label">Offline Suite (CPU)</div><div class="value">75 / 75 Pass</div></div>
+      <div class="kpi"><div class="label">Host GPU (MPS)</div><div class="value">1 / 1 Pass</div></div>
+      <div class="kpi"><div class="label">volsense_core Lint</div><div class="value">0 Errors</div></div>
+      <div class="kpi"><div class="label">Pass 3 Audit</div><div class="value info">0 High / 0 Med</div></div>
+    </div>
+
+    <h2>1. Plain-English Summary</h2>
+    <div class="card">
+      <p>
+        Milestone 3 hardens VolSense's entire research, training, checkpointing, and backtest evaluation stack in <code>volsense_core</code>:
+      </p>
+      <ul>
+        <li><strong>Zero look-ahead leakage in training &amp; backtesting:</strong> <code>GlobalVolForecaster</code> now splits train/validation <em>before</em> fitting per-ticker scalers and prevents <code>holdout_slice</code> windows from stitching across the validation gap; <code>VolNetX</code> honors <code>val_end</code>, <code>val_mode</code>, and <code>embargo_days</code> while dropping non-finite targets; <code>BaseLSTM</code> never feeds <code>realized_vol</code>/<code>realized_vol_log</code> into input features; and <code>rolling_garch_forecast()</code> strictly restricts every GARCH fit to <code>returns[:i]</code> via <code>first_obs=0, last_obs=i</code>.</li>
+        <li><strong>First-class Apple Silicon <code>mps</code> &amp; deterministic seeding:</strong> Added <code>volsense_core/utils/device.py</code> (<code>resolve_device()</code> + <code>seed_everything()</code>) wired across all neural models, <code>VolSenseForecaster</code>, and the <code>volsense-train</code> CLI (empirically verified on this M5 MacBook's Metal GPU).</li>
+        <li><strong>Portable, safe checkpoints &amp; fixed training CLI:</strong> <code>save_checkpoint()</code> now defaults to portable CPU <code>.pth</code> + <code>.meta.json</code> (making unsafe <code>.full.pkl</code>/<code>_bundle.pkl</code> opt-in via <code>save_legacy_pickles=True</code>), stores root <code>window</code> and all constructor hyperparameters cleanly, and <code>volsense-train</code> now supports <code>volnetx</code> + <code>mps</code> and saves complete loadable checkpoints via <code>forecaster.save()</code>.</li>
+        <li><strong>Unified window alignment &amp; headless evaluation:</strong> Fixed the 1-day-ahead sliding-window date offset and missing <code>model.eval()</code> in <code>global_lstm</code> prediction, fixed EMA-vs-current checkpoint selection, fixed <code>predict_next_day()</code> horizon labeling, removed bare <code>display()</code> from <code>ModelEvaluator</code>, and gated all <code>plt.show()</code> calls behind <code>show: bool = False</code>.</li>
+      </ul>
+    </div>
+
+    <h2>2. Changes &amp; Verification Evidence</h2>
+    <div class="card">
+      <table>
+        <thead><tr><th>File</th><th>Action</th><th>Key Changes</th></tr></thead>
+        <tbody>
+          <tr><td><code>volsense_core/utils/device.py</code></td><td>Created</td><td><code>resolve_device()</code> (<code>auto</code>/<code>cpu</code>/<code>cuda</code>/<code>mps</code>) and <code>seed_everything()</code> across Python, NumPy, CPU/CUDA/MPS PyTorch.</td></tr>
+          <tr><td><code>volsense_core/models/layers.py</code></td><td>Created</td><td>Shared <code>FeatureDropout</code> layer deduplicated across <code>BaseLSTM</code>, <code>GlobalVolForecaster</code>, and <code>VolNetX</code> (with re-exports preserved for pickle compatibility).</td></tr>
+          <tr><td><code>volsense_core/utils/scalers.py</code></td><td>Fixed</td><td><code>_to_tensor(..., record_feature_names=False)</code> stops <code>transform()</code>/<code>inverse_transform()</code> from overwriting <code>feature_names_in_</code>; pandas 3.x CoW safe copies &amp; dimension validation.</td></tr>
+          <tr><td><code>volsense_core/models/global_vol_forecaster.py</code></td><td>Fixed</td><td>Train-only per-ticker scaling; segment-isolated <code>holdout_slice</code> windows; <code>emb_dim</code>/<code>hidden_dim</code>/<code>num_layers</code>/<code>seed</code> in <code>TrainConfig</code>; exact EMA-vs-current checkpoint selection (with and without <code>early_stop</code>); causal left-padding for jitter; accurate <code>predict_next_day()</code> horizon labels.</td></tr>
+          <tr><td><code>volsense_core/models/volnetx.py</code></td><td>Fixed</td><td>Fixed default <code>target_col="realized_vol_log"</code>; implemented <code>val_end</code>/<code>val_mode</code>/<code>embargo_days</code> masking with zero embargo leakage into training windows; filtered non-finite targets; stored all constructor attributes for exact checkpoint reconstruction.</td></tr>
+          <tr><td><code>volsense_core/models/lstm_forecaster.py</code></td><td>Fixed</td><td>Shared <code>FeatureDropout</code>; MPS + seeding; excluded target-derived columns from features; fixed <code>evaluate_baselstm()</code> 1-horizon uneven-batch concatenation; parsed CSV string dates &amp; defaulted <code>val_start=None</code> to 80/20 split.</td></tr>
+          <tr><td><code>volsense_core/forecaster_core.py</code></td><td>Fixed</td><td>MPS support in <code>fit</code>/<code>predict</code>/<code>save</code>; added <code>model.eval()</code> and unified <code>_build_sliding_windows()</code> date alignment for <code>global_lstm</code> &amp; <code>volnetx</code>; gated <code>np.exp()</code> on log targets; persisted <code>BaseLSTM</code> scalers.</td></tr>
+          <tr><td><code>volsense_core/utils/checkpoint_utils.py</code></td><td>Fixed</td><td>Portable CPU <code>.pth</code> + <code>.meta.json</code> default; opt-in <code>save_legacy_pickles=False</code>; root <code>window</code> metadata &amp; complete <code>arch_params</code> extraction.</td></tr>
+          <tr><td><code>volsense_core/cli/train_model.py</code></td><td>Fixed</td><td>Added <code>volnetx</code>, <code>mps</code>/<code>auto</code>, <code>--seed</code>, <code>--target_col</code>, minimal-CSV log-target derivation, and complete checkpoint saving via <code>forecaster.save()</code>.</td></tr>
+          <tr><td><code>volsense_core/evaluation/{metrics,evaluation,feature_selection}.py</code> &amp; <code>garch_methods.py</code></td><td>Fixed</td><td>Fixed <code>rolling_garch_forecast()</code> expanding window (<code>first_obs=0, last_obs=i</code>); removed bare <code>display()</code>; gated <code>plt.show()</code> behind <code>show=False</code>; guarded empty/constant metrics &amp; QQ plots; zero ruff errors across all of <code>volsense_core/</code>.</td></tr>
+          <tr><td><code>tests/test_training_and_checkpoints.py</code></td><td>Created</td><td>15 comprehensive offline tests covering device/seeding, shared <code>FeatureDropout</code>, scaler immutability, zero scaler look-ahead, embargo/holdout isolation, CPU &amp; MPS round-trips, CLI <code>volnetx</code>/<code>lstm</code>/<code>global_lstm</code>, zero-lookahead GARCH rolling eval, and headless <code>ModelEvaluator</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Verification &amp; Multi-Pass Adversarial Reviews</h3>
+    <div class="card">
+      <pre><code>$ uv run ruff check volsense_core/ tests/
+All checks passed!
+
+$ uv run pytest -v
+75 passed, 1 skipped (MPS skipped only in sandbox) in 13.22s — 0 warnings
+
+$ uv run pytest tests/test_training_and_checkpoints.py -k mps -v  # host M5 GPU
+1 passed in 13.32s — 0 warnings</code></pre>
+      <ul>
+        <li><strong>Pass 1 &amp; Pass 2 (Adversarial ML Audit):</strong> Caught and resolved 7 High and 5 Medium ML/quant issues (holdout gap stitching in <code>GlobalVolDataset</code>, embargo input leakage &amp; NaN-target weight poisoning in <code>VolNetX</code>, target leakage + scale corruption + uneven-batch 1-horizon crash + string-date CSV crash in <code>BaseLSTM</code>, int-horizon mismatch, EMA-without-early-stop drop, causal left-padding, minimal-CSV CLI support, and empty/constant <code>ModelEvaluator</code> guards).</li>
+        <li><strong>Pass 3 (Fresh-Context Post-Fix Audit):</strong> Empirically verified every Pass 2 fix plus backward-compatible loading of shipped <code>models/v507</code> and <code>models/volnetx</code> — returned <strong>0 High, 0 Medium</strong> (and the 3 non-blocking Low items were polished before commit).</li>
+      </ul>
+    </div>
+
+    <h2>3. Concept Reference Guide</h2>
+    <div class="card">
+      <table>
+        <thead><tr><th>Concept</th><th>Why It Matters Here</th><th>Key Terms</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Purged / Embargoed Holdout Splits</strong></td><td>Rolling volatility features overlap across adjacent days; enforcing an embargo band and segment IDs prevents training windows from bridging across or absorbing validation-period regime information.</td><td>López de Prado (2018), Purged K-Fold, Embargo Window</td></tr>
+          <tr><td><strong>Train-Only Feature Scaling</strong></td><td>Fitting a scaler on the full time series leaks future mean/variance into training inputs and biases validation metrics downward. Scalers must fit strictly on <code>split == 0</code> and only <code>transform()</code> validation/test rows.</td><td>Look-ahead bias, <code>fit()</code> vs <code>transform()</code></td></tr>
+          <tr><td><strong>Apple Silicon MPS &amp; CPU-Portable Checkpoints</strong></td><td>PyTorch's Metal backend accelerates LSTM/Transformer training on M-series Macs, while moving tensors to CPU before <code>torch.save()</code> ensures <code>.pth</code> checkpoints load seamlessly on CPU-only cloud hosts.</td><td><code>torch.backends.mps</code>, <code>map_location="cpu"</code></td></tr>
+          <tr><td><strong>Causal Left-Padding</strong></td><td>For sequence decoders reading the final hidden state <code>out[:, -1, :]</code>, variable-length windows must be padded on the left so the most recent market bar always occupies position <code>-1</code>.</td><td>Sequence alignment, autoregressive decoding</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Manual Test Command</h2>
+    <div class="cmd-box">uv run ruff check volsense_core/ tests/ &amp;&amp; uv run pytest -v</div>
+
+    <footer>
+      Generated for VolSense Milestone 3 (<code>refactor/v2-architecture</code>). Next: Milestone 4 (Inference Service Layer, Signal Fixes &amp; Unified Persistence).
+    </footer>
+  </div>
+</body>
+</html>

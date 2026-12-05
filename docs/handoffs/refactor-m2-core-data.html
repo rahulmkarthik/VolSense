@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Milestone 2: Core/Inference Decoupling &amp; Data Pipeline Fixes</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162032;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --code-bg: #0b1220;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 2.5rem 1.5rem 4rem;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .badge.ok {
+      background: rgba(74, 222, 128, 0.14);
+      color: var(--green);
+      border-color: rgba(74, 222, 128, 0.35);
+    }
+    .badge.warn {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    h1 {
+      margin: 0.25rem 0 0.5rem;
+      font-size: 1.9rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      margin: 0;
+      font-size: 1rem;
+    }
+    h2 {
+      margin-top: 2.25rem;
+      margin-bottom: 0.75rem;
+      font-size: 1.3rem;
+      color: #f8fafc;
+      border-left: 3px solid var(--accent);
+      padding-left: 0.75rem;
+    }
+    h3 {
+      margin-top: 1.35rem;
+      margin-bottom: 0.45rem;
+      font-size: 1.05rem;
+      color: #cbd5e1;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1.1rem;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.85rem;
+      margin: 1rem 0 1.4rem;
+    }
+    .kpi {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+    }
+    .kpi .label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .kpi .value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      margin-top: 0.2rem;
+      color: var(--green);
+    }
+    .kpi .value.info { color: var(--accent); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin: 0.75rem 0;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.87em;
+      background: var(--code-bg);
+      padding: 0.12rem 0.35rem;
+      border-radius: 4px;
+      color: #bae6fd;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+      line-height: 1.5;
+      color: #e2e8f0;
+    }
+    pre code {
+      background: none;
+      padding: 0;
+      color: inherit;
+    }
+    ul, ol {
+      padding-left: 1.25rem;
+      margin: 0.5rem 0;
+    }
+    li { margin-bottom: 0.45rem; }
+    .callout {
+      border-left: 3px solid var(--amber);
+      background: rgba(251, 191, 36, 0.08);
+      padding: 0.85rem 1.1rem;
+      border-radius: 0 8px 8px 0;
+      margin: 1rem 0;
+      font-size: 0.94rem;
+    }
+    .cmd-box {
+      background: #06101f;
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      padding: 1rem 1.15rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92rem;
+      color: #7dd3fc;
+      overflow-x: auto;
+    }
+    footer {
+      margin-top: 3rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge-row">
+        <span class="badge">Milestone 2</span>
+        <span class="badge">Branch: refactor/v2-architecture</span>
+        <span class="badge ok">59 / 59 pytest Passed (0 Warnings)</span>
+        <span class="badge ok">ruff check: 0 Errors</span>
+        <span class="badge warn">Zero Cross-Ticker Leakage</span>
+      </div>
+      <h1>VolSense Milestone 2: Core/Inference Decoupling &amp; Data/Feature Pipeline Fixes</h1>
+      <p class="subtitle">Broke the inverted core&rarr;inference dependency, eliminated cross-ticker rolling/EWM/macro leakage, hardened pandas 3.x ingestion and collision-free caching, and enabled opt-in close-price retention for downstream signals.</p>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Test Suite</div>
+        <div class="value">59 / 59 Pass</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Pytest Warnings</div>
+        <div class="value">0 Warnings</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Scoped Lint (ruff)</div>
+        <div class="value">0 Errors</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Core &rarr; Inference Imports</div>
+        <div class="value info">0 Remaining</div>
+      </div>
+    </div>
+
+    <h2>1. Plain-English Summary</h2>
+    <div class="card">
+      <p>
+        Before this milestone, VolSense's core data pipeline had four structural and quantitative defects:
+      </p>
+      <ol>
+        <li><strong>Inverted architecture:</strong> <code>volsense_core</code> imported sector maps from <code>volsense_inference</code>, preventing the core library from being tested or packaged independently, and <code>get_sector_map("volnetx")</code> failed with a <code>ValueError</code>.</li>
+        <li><strong>Silent cross-ticker feature leakage:</strong> Eight rolling/EWM features (<code>vol_20d</code>, <code>vol_60d</code>, <code>return_sharpe_20d</code>, <code>vol_skew_20d</code>, <code>vol_kurt_20d</code>, <code>vol_entropy</code>, <code>rsi_14</code>, <code>macd_diff</code>) and macro forward-filling (<code>.ffill()</code>) ran directly across the stacked multi-ticker DataFrame—bleeding the trailing history of ticker A into the leading rows of ticker B (and leaking future macro dates across tickers).</li>
+        <li><strong>Non-deterministic column order:</strong> <code>build_features()</code> assembled columns from Python <code>set</code>s, producing different feature orders across runs with different <code>PYTHONHASHSEED</code> values.</li>
+        <li><strong>Fragile caching &amp; dropped prices:</strong> Daily caches collided whenever two requests shared the same ticker count (e.g. <code>ohlcv_batch_2</code>), <code>data_utils.py</code> created folders on import via a separate <code>VOLSENSE_DATA</code> env var while ignoring <code>start</code>/<code>end</code> in <code>get_or_fetch_multi()</code>, and <code>build_dataset()</code> stripped <code>close</code> unconditionally.</li>
+      </ol>
+      <p>
+        Milestone 2 resolves all four cleanly: canonical ticker universes now live in <code>volsense_core/data/universe.py</code> (with a thin re-export in <code>volsense_inference/sector_mapping.py</code>), every per-ticker indicator and macro <code>ffill</code> runs strictly inside <code>groupby("ticker")</code>, <code>build_features()</code> emits deterministic canonical column order, cache keys hash <code>(sorted(tickers), start, end)</code> under a single lazy <code>VOLSENSE_CACHE_DIR</code>, and <code>build_dataset(..., keep_price=True)</code> preserves <code>close</code> without breaking existing training schemas.
+      </p>
+    </div>
+
+    <h2>2. Changes &amp; Verification Evidence</h2>
+
+    <h3>2.1 File-by-File Changes</h3>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>File</th>
+            <th>Action</th>
+            <th>Key Improvements</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>volsense_core/data/universe.py</code></td>
+            <td>Created</td>
+            <td>Canonical home for <code>SECTOR_MAP_109</code>, <code>SECTOR_MAP_507</code>, <code>SECTOR_COLORS</code>, <code>get_sector_map()</code> (adding <code>"volnetx"</code> &rarr; V507 alias), <code>get_ticker_type_map()</code>, <code>get_color()</code>, and <code>export_to_json()</code>.</td>
+          </tr>
+          <tr>
+            <td><code>volsense_inference/sector_mapping.py</code></td>
+            <td>Refactored (875 &rarr; 26 LOC)</td>
+            <td>Replaced duplicated body with a thin backward-compatible re-export from <code>volsense_core.data.universe</code>.</td>
+          </tr>
+          <tr>
+            <td><code>volsense_core/data/feature_engineering.py</code></td>
+            <td>Fixed</td>
+            <td>Imported from <code>volsense_core.data.universe</code>; grouped all 8 leaking rolling/EWM features + macro <code>.ffill()</code> strictly per ticker via <code>.transform()</code> / <code>groupby("ticker", sort=False)</code>; preserved deterministic column ordering via <code>CORE_COLUMNS</code> + <code>DEFAULT_FEATURES</code>; aligned <code>add_earnings_heat()</code> to tz-naive <code>datetime64[ns]</code> for pandas 3.x mixed-unit safety; preserved warm-up NaN targets instead of fabricating <code>realized_vol_log = 0.0</code>; skipped unnecessary macro fetches when no <code>macro_*</code> columns are requested.</td>
+          </tr>
+          <tr>
+            <td><code>volsense_core/data/fetch.py</code></td>
+            <td>Fixed</td>
+            <td>Added SHA-256 <code>_build_cache_key(prefix, sorted(tickers), start, end)</code> for OHLCV batch &amp; earnings caches; normalized earnings ticker casing/deduping; prevented partial batch failures from poisoning full-day caches; switched cache pruning to prefix-based globbing for rolling windows; added <code>keep_price: bool = False</code> to <code>build_dataset()</code>; dropped weekend/non-trading NaN price rows per ticker so mixed equity+crypto batches do not collapse under pandas 3.1.2.</td>
+          </tr>
+          <tr>
+            <td><code>volsense_core/data/data_utils.py</code></td>
+            <td>Fixed</td>
+            <td>Removed import-time <code>DATA_CACHE.mkdir()</code>; standardized on <code>VOLSENSE_CACHE_DIR</code> via lazy <code>get_cache_dir()</code>; forwarded <code>start</code>/<code>end</code> in <code>get_or_fetch_multi()</code>; used bounded hashed cache keys with daily stamping for open-ended (<code>end=None</code>) queries and bare-string protection.</td>
+          </tr>
+          <tr>
+            <td><code>tests/test_feature_engineering.py</code></td>
+            <td>Created</td>
+            <td>AST verification of zero <code>volsense_inference</code> imports anywhere in <code>volsense_core/</code>, <code>volnetx</code> alias + re-export tests, explicit AAPL-mutation cross-ticker isolation test, multi-vs-single ticker equivalence, macro <code>ffill</code> anti-leakage test, <code>PYTHONHASHSEED</code> determinism test, raw OHLCV warmup target protection, and mixed-unit earnings heat tests.</td>
+          </tr>
+          <tr>
+            <td><code>tests/test_fetch_cache.py</code></td>
+            <td>Created</td>
+            <td>Collision tests for OHLCV &amp; earnings caches with mocked <code>yfinance</code>, partial-batch cache-poisoning test, prefix cache pruning test, <code>build_dataset(keep_price=False/True)</code> + weekend-NaN equity/crypto batch test, zero import-time <code>mkdir</code> subprocess check, and <code>get_or_fetch_single/multi</code> forwarding tests.</td>
+          </tr>
+          <tr>
+            <td><code>tests/conftest.py</code> &amp; <code>tests/test_smoke.py</code></td>
+            <td>Aligned</td>
+            <td>Updated environment isolation fixture and smoke checks for unified <code>VOLSENSE_CACHE_DIR</code> and added <code>volsense_core.data.universe</code> to module import checks.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 Verification Gate Outputs</h3>
+    <div class="card">
+      <pre><code>$ uv run ruff check volsense_core/data/ volsense_inference/sector_mapping.py tests/
+All checks passed!
+
+$ uv run pytest -v
+platform darwin -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+collected 59 items
+tests/test_feature_engineering.py ...........                            [ 18%]
+tests/test_fetch_cache.py ...........                                    [ 37%]
+tests/test_smoke.py .....................................                [100%]
+59 passed in ~12s</code></pre>
+    </div>
+
+    <h3>2.3 Two-Level Review Findings &amp; Resolutions</h3>
+    <div class="card">
+      <ul>
+        <li><strong>Pass 1 (Correctness &amp; Quant Leakage):</strong> Verified bit-for-bit equality of MSFT/NVDA per-ticker features under severe AAPL return/vol perturbations, confirmed zero <code>volsense_inference</code> references across <code>volsense_core/</code>, and eliminated all 10 <code>Pandas4Warning</code>s (<code>day_of_week</code> and non-inplace <code>rename</code>).</li>
+        <li><strong>Pass 2 (Fresh-Context Adversarial Quant Review):</strong> Surfaced 3 High-severity and 5 Medium-severity edge cases—all resolved and covered by regression tests before commit:
+          <ol>
+            <li><em>Heterogeneous equity+crypto weekend NaNs (High):</em> Under pandas 3.1.2, <code>pct_change()</code> no longer forward-fills NaNs, so 7-day Yahoo batch downloads wiped out 100% of equity rows. Fixed by dropping all-NaN price rows per ticker and skipping empty ticker frames so <code>build_dataset()</code> never silently returns 0 rows.</li>
+            <li><em>Mixed datetime resolutions in <code>add_earnings_heat()</code> (High):</em> Coerced both join keys to tz-naive <code>datetime64[ns]</code> and isolated <code>NaT</code> rows before <code>pd.merge_asof</code>.</li>
+            <li><em>Earnings cache case mismatch (High):</em> Normalized and deduplicated tickers in <code>fetch_earnings_dates()</code> prior to both key generation and Yahoo fetches.</li>
+            <li><em>Cache robustness (Medium):</em> Prevented partial-batch cache poisoning, switched stale-file cleanup to prefix globbing for rolling-window digests, protected core target NaNs from <code>fillna(0.0)</code>, skipped wasted macro fetches when no <code>macro_*</code> feature is requested, and guarded bare string inputs + open-ended <code>end=None</code> daily keys in <code>data_utils.py</code>.</li>
+          </ol>
+        </li>
+        <li><strong>Pass 3 (Post-Fix Adversarial Audit):</strong> Stress-tested commit <code>e850261</code> empirically against pandas 3.1.2 edge cases and resolved 1 High, 3 Medium, and 2 Low findings with 5 new regression tests:
+          <ol>
+            <li><em>Heterogeneous macro calendars &amp; Monday NaNs (High):</em> Refactored <code>fetch_macro_series()</code> to compute each proxy's <code>pct_change()</code> on its native non-null trading calendar before union alignment via <code>pd.concat(..., axis=1)</code>, eliminating ~20% Monday/post-holiday return wipeouts when 7-day <code>BTC-USD</code> mixes with 5-day credit/USD proxies.</li>
+            <li><em><code>add_earnings_heat()</code> mixed ticker dtypes (Medium):</em> Aligned both sides' <code>ticker</code> columns to pandas <code>string</code> dtype, normalized <code>Date</code>/<code>Ticker</code> column names, and used non-colliding internal temp column names.</li>
+            <li><em>Duplicate macro dates &amp; <code>NaT</code> index join (Medium):</em> Filtered <code>NaT</code> and deduplicated macro index entries (<code>keep="last"</code>) before merging in <code>attach_macro_features()</code>.</li>
+            <li><em>Batch single-level / orientation handling (Medium):</em> Made <code>fetch_ohlcv()</code> fall back to per-ticker download on empty or non-MultiIndex batch frames (preventing single-ticker cloning into the daily cache) and added support for both <code>(Ticker, Field)</code> and <code>(Field, Ticker)</code> MultiIndex orientations.</li>
+            <li><em>DST mixed-offset dates &amp; all-<code>NaT</code> earnings guard (Low):</em> Added <code>utc=True</code> fallback in <code>_to_naive_ns()</code> and skipped earnings fetches when all dates are <code>NaT</code>.</li>
+          </ol>
+        </li>
+      </ul>
+    </div>
+
+    <h2>3. Concept Reference Guide</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Concept</th>
+            <th>Why It Matters Here</th>
+            <th>Key Terms / References</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Cross-Ticker Leakage vs. Cross-Sectional Features</strong></td>
+            <td>Rolling windows and EWMs (<code>vol_20d</code>, <code>rsi_14</code>, <code>macd_diff</code>) must reset at every ticker boundary via <code>groupby("ticker").transform()</code>; only explicitly cross-sectional indicators (<code>market_stress</code>) aggregate across tickers within the same date.</td>
+            <td>Panel data leakage, <code>DataFrameGroupBy.transform</code>, cross-sectional dispersion</td>
+          </tr>
+          <tr>
+            <td><strong>Pandas 3.x Datetime Resolution &amp; No-Fill <code>pct_change</code></strong></td>
+            <td>Pandas 3.0+ defaults to microsecond/second datetime units depending on constructor and removed implicit forward-filling in <code>pct_change()</code>. Explicit <code>.dt.as_unit("ns")</code> alignment and per-ticker non-trading-day filtering prevent silent crashes and dropped equity histories.</td>
+            <td>Pandas PDEP-8, <code>dt.as_unit("ns")</code>, <code>pd.merge_asof</code></td>
+          </tr>
+          <tr>
+            <td><strong>Content-Addressed Cache Keys</strong></td>
+            <td>Keying batch caches by <code>len(tickers)</code> collides whenever two portfolios share the same size or shift date windows. Hashing canonical JSON of <code>(sorted(tickers), start, end)</code> with SHA-256 guarantees collision-free, order-invariant, bounded-length filenames.</td>
+            <td>SHA-256 digest, canonical serialization, cache poisoning</td>
+          </tr>
+          <tr>
+            <td><strong><code>PYTHONHASHSEED</code> &amp; Set Iteration Nondeterminism</strong></td>
+            <td>Python randomizes hash seeds per process; building ML feature matrices by iterating over <code>set</code>s silently shuffles input tensor column order across runs. Preserving explicit list/tuple order with <code>dict.fromkeys()</code> guarantees schema reproducibility.</td>
+            <td><code>PYTHONHASHSEED</code>, deterministic feature schemas</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Manual Test Command</h2>
+    <p>Run this single command from the repository root to verify lint compliance across all Milestone 2 files and execute the full 59-test offline suite:</p>
+    <div class="cmd-box">uv run ruff check volsense_core/data/ volsense_inference/sector_mapping.py tests/ &amp;&amp; uv run pytest -v</div>
+
+    <footer>
+      Generated for VolSense Milestone 2 (<code>refactor/v2-architecture</code>). Ready for Milestone 3 (training/backtest integrity, Apple Silicon <code>mps</code>, and portable checkpoints).
+    </footer>
+  </div>
+</body>
+</html>

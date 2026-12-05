@@ -1,181 +1,113 @@
-"""
-volsense_core.forecaster_core
-=============================
+"""Unified training, evaluation, and checkpoint runtime for VolSense models."""
 
-.. module:: volsense_core.forecaster_core
-   :synopsis: Unified training and inference runtime for VolSense.
+from __future__ import annotations
 
-Overview
---------
-This module provides a high-level wrapper and helpers for training and
-evaluating VolSense forecasting backends including:
-
-- BaseLSTM (ticker-specific recurrent forecaster)
-- GlobalVolForecaster (multi-ticker shared model)
-- VolNetX (advanced LSTM + Attention + Transformer neural network forecaster)
-- ARCH-family forecasters (GARCH, EGARCH, GJR)
-
-Public API
-----------
-Classes
-  VolSenseForecaster
-    Unified interface to train, evaluate and persist different forecasting
-    backends. Produces standardized forecast DataFrames on the realized
-    volatility scale.
-
-Functions
-  make_forecast_df(preds, actuals, dates, tickers, horizons, model_name)
-    Build a tidy evaluation DataFrame from model predictions and realized
-    values. Used internally by VolSenseForecaster for consistent output
-    formatting.
-
-Usage
------
->>> from volsense_core.forecaster_core import VolSenseForecaster
->>> vf = VolSenseForecaster(method="global_lstm", device="cpu")
->>> vf.fit(training_df)
->>> df_results = vf.predict(evaluation_df)
-
-Notes
------
-- All neural models expect inputs and features produced by the pipeline in
-  volsense_core.data.feature_engineering.
-- Forecast outputs use the column schema:
-  ['asof_date','date','ticker','horizon','forecast_vol','realized_vol','model'].
-"""
+import os
 
 import numpy as np
 import pandas as pd
-import os
 import torch
 from pandas.tseries.offsets import BDay
 from tqdm import tqdm
 
-# --- Model Imports ---
 from volsense_core.models.garch_methods import ARCHForecaster
-from volsense_core.models.lstm_forecaster import (
-    train_baselstm,
-    evaluate_baselstm,
+from volsense_core.models.global_vol_forecaster import (
+    TrainConfig as GlobalTrainConfig,
 )
 from volsense_core.models.global_vol_forecaster import (
     train_global_model,
-    predict_next_day,
-    make_last_windows,
 )
-from volsense_core.models.volnetx import (VolNetXConfig, build_volnetx_dataset, train_volnetx)
-from volsense_core.models.lstm_forecaster import TrainConfig as LSTMTrainConfig
-from volsense_core.models.global_vol_forecaster import TrainConfig as GlobalTrainConfig
+from volsense_core.models.lstm_forecaster import (
+    TrainConfig as LSTMTrainConfig,
+)
+from volsense_core.models.lstm_forecaster import (
+    evaluate_baselstm,
+    train_baselstm,
+)
+from volsense_core.models.volnetx import (
+    VolNetXConfig,
+    build_volnetx_dataset,
+    train_volnetx,
+)
 from volsense_core.utils.checkpoint_utils import save_checkpoint
+from volsense_core.utils.device import resolve_device
 
-
-__all__ = ["VolSenseForecaster"]
+__all__ = ["VolSenseForecaster", "make_forecast_df"]
 
 
 # ============================================================
-# 🔧 Utility: Unified forecast DataFrame builder
+# Utility: Unified forecast DataFrame builder & window aligner
 # ============================================================
-def make_forecast_df(preds, actuals, dates, tickers, horizons, model_name):
-    """
-    Build a standardized forecast-evaluation DataFrame across horizons and tickers.
+def make_forecast_df(preds, actuals, dates, tickers, horizons, model_name) -> pd.DataFrame:
+    """Build a standardized forecast-evaluation DataFrame across horizons and tickers."""
+    preds_arr = np.asarray(preds)
+    if preds_arr.ndim == 1:
+        preds_arr = preds_arr[:, None]
+    actuals_arr = None
+    if actuals is not None:
+        actuals_arr = np.asarray(actuals)
+        if actuals_arr.ndim == 1:
+            actuals_arr = actuals_arr[:, None]
 
-    :param preds: Predicted volatilities with shape (n_samples, n_horizons) on realized scale.
-    :type preds: numpy.ndarray or pandas.DataFrame
-    :param actuals: Realized future volatilities with shape (n_samples, n_horizons); use None if unavailable.
-    :type actuals: numpy.ndarray or pandas.DataFrame or None
-    :param dates: As-of dates aligned to rows in preds/actuals (length n_samples).
-    :type dates: array-like of datetime-like
-    :param tickers: Ticker identifiers aligned to rows in preds/actuals (length n_samples).
-    :type tickers: array-like of str
-    :param horizons: Forecast horizons corresponding to columns in preds/actuals (length n_horizons).
-    :type horizons: list[int] or tuple[int, ...]
-    :param model_name: Name of the model generating forecasts.
-    :type model_name: str
-    :return: Tidy DataFrame with columns ['asof_date','date','ticker','horizon','forecast_vol','realized_vol','model'].
-    :rtype: pandas.DataFrame
-    """
+    horizon_list = [horizons] if isinstance(horizons, int) else list(horizons)
     records = []
-    for h_idx, h in enumerate(horizons):
+    for h_idx, h in enumerate(horizon_list):
         df = pd.DataFrame(
             {
                 "asof_date": pd.to_datetime(dates),
                 "date": pd.to_datetime(dates) + BDay(h),
                 "ticker": tickers,
                 "horizon": h,
-                "forecast_vol": preds[:, h_idx],
-                "realized_vol": actuals[:, h_idx] if actuals is not None else np.nan,
+                "forecast_vol": preds_arr[:, h_idx],
+                "realized_vol": actuals_arr[:, h_idx] if actuals_arr is not None else np.nan,
                 "model": model_name,
             }
         )
         records.append(df)
-    return pd.concat(records, ignore_index=True).sort_values(
-        ["ticker", "asof_date", "horizon"]
+    return (
+        pd.concat(records, ignore_index=True)
+        .sort_values(["ticker", "asof_date", "horizon"])
+        .reset_index(drop=True)
     )
 
 
+def _build_sliding_windows(
+    feat_scaled: np.ndarray, window: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build contiguous sliding windows ``[k .. k + window - 1]`` and their as-of indices.
+
+    Unifies window-to-date alignment across ``global_lstm`` and ``volnetx``:
+    window ``k`` ends at row index ``asof_indices[k] = k + window - 1``.
+    """
+    n_rows = len(feat_scaled)
+    if n_rows < window:
+        return np.empty((0, window, feat_scaled.shape[1]), dtype=np.float32), np.empty(
+            0, dtype=np.int64
+        )
+    raw_windows = np.lib.stride_tricks.sliding_window_view(feat_scaled, window, axis=0)
+    # sliding_window_view over axis=0 yields shape (N_win, F, W) -> transpose to (N_win, W, F)
+    windows = np.ascontiguousarray(np.swapaxes(raw_windows, 1, 2), dtype=np.float32)
+    asof_indices = np.arange(window - 1, n_rows, dtype=np.int64)
+    return windows, asof_indices
+
+
 # ============================================================
-# 🌐 Unified Forecaster Wrapper
+# Unified Forecaster Wrapper
 # ============================================================
 class VolSenseForecaster:
-    """
-    Unified forecasting API for BaseLSTM, GlobalVolForecaster, VolNetX, and GARCH family models.
+    """Unified forecasting API for BaseLSTM, GlobalVolForecaster, VolNetX, and GARCH models."""
 
-    All results are on realized (non-log) volatility scale.
-    Output schema:
-      ['asof_date','date','ticker','horizon','forecast_vol','realized_vol','model']
-
-    :param method: One of 'lstm', 'global_lstm', 'garch', 'egarch', 'gjr', 'volnetx'.
-    :param device: 'cpu' or 'cuda'.
-    :param mode: Default prediction mode ('eval' or 'inference').
-    :param kwargs: method-specific configuration (window, horizons, epochs, extra_features, etc.)
-        - For all methods:
-            - method: "lstm", "global_lstm", or "volnetx"
-            - extra_features: list of feature column names beyond "return"
-            - device: "cpu" or "cuda"
-            - global_ckpt_path: path for automatic checkpoint saving
-            
-        - LSTM-specific:
-            - window, horizons, epochs, lr, dropout, hidden_dim, num_layers, val_start
-            
-        - GlobalVolForecaster (global_lstm):
-            - Data: window, horizons, stride, val_start, val_end, val_mode, embargo_days, target_col
-            - Training: epochs, lr, batch_size, early_stop, patience
-            - Architecture: dropout, use_layernorm, separate_heads, attention, residual_head
-            - Regularization: feat_dropout_p, variational_dropout_p
-            - Strategy: cosine_schedule, cosine_restarts, grad_clip, weight_decay, loss_horizon_weights, loss_type
-            - Data Loading: oversample_high_vol, dynamic_window_jitter, num_workers, pin_memory
-            - EMA: use_ema, ema_decay
-            
-        - VolNetX:
-            - window, horizons, epochs, lr, batch_size, hidden_dim, num_layers, dropout
-            - feat_dropout, use_transformer, use_feature_attention, loss_horizon_weights
-            - val_start, patience, grad_clip, weight_decay, cosine_schedule
-    :type kwargs: dict
-    """
-
-    def __init__(self, method="lstm", device="cpu", mode="eval", **kwargs):
-        """
-        Initialize a VolSense forecaster wrapper for the chosen method.
-
-        :param method: Forecasting backend to use: 'lstm', 'global_lstm', 'garch', 'egarch', or 'gjr'.
-        :type method: str
-        :param device: Compute device for neural models, e.g., 'cpu' or 'cuda'.
-        :type device: str
-        :param mode: Default prediction mode, typically 'eval' (historical backtest).
-        :type mode: str
-        :param kwargs: See class docstring for full parameter list.
-        :type kwargs: dict
-        """
+    def __init__(self, method: str = "lstm", device: str = "cpu", mode: str = "eval", **kwargs):
         self.method = method.lower()
-        self.device = device
+        self.device = str(resolve_device(device))
         self.mode = mode
         self.kwargs = kwargs
         self.model = None
         self.cfg = None
-        self.global_window = None
-        self.global_ticker_to_id = None
-        self.global_scalers = None
+        self.global_window: int | None = None
+        self.global_ticker_to_id: dict[str, int] | None = None
+        self.global_scalers: dict | None = None
         self.ticker = kwargs.get("ticker", None)
-
 
         if self.method in ["garch", "egarch", "gjr"]:
             self.model = ARCHForecaster(
@@ -187,27 +119,10 @@ class VolSenseForecaster:
             )
 
     # ============================================================
-    # 🧠 Training
+    # Training
     # ============================================================
-    def fit(self, data, **train_kwargs):
-        """
-        Fit the selected forecasting model.
-
-        LSTM:
-          - trains a per-ticker BaseLSTM.
-
-        Global LSTM:
-          - trains a single GlobalVolForecaster across all tickers.
-
-        GARCH family:
-          - fits a ticker-specific ARCH/GARCH variant.
-
-        :param data: pandas.DataFrame containing required columns (date, ticker, return, realized_vol).
-        :returns: self (trained forecaster)
-        :rtype: VolSenseForecaster
-        :raises KeyError: missing extra_features columns.
-        :raises ValueError: unknown method.
-        """
+    def fit(self, data: pd.DataFrame, **train_kwargs) -> VolSenseForecaster:
+        """Fit the selected forecasting model."""
         extra_feats = self.kwargs.get("extra_features", None)
 
         # -------------------------------
@@ -220,7 +135,10 @@ class VolSenseForecaster:
                 window=self.kwargs.get("window", 30),
                 horizons=self.kwargs.get("horizons", [1, 5, 10]),
                 val_start=self.kwargs.get("val_start", "2023-01-01"),
+                target_col=self.kwargs.get("target_col", "realized_vol"),
                 device=self.device,
+                seed=self.kwargs.get("seed", None),
+                batch_size=self.kwargs.get("batch_size", 128),
                 epochs=self.kwargs.get("epochs", 20),
                 lr=self.kwargs.get("lr", 5e-4),
                 dropout=self.kwargs.get("dropout", 0.2),
@@ -231,23 +149,21 @@ class VolSenseForecaster:
             )
             self.cfg = cfg
 
-            # Validate extra features for LSTM if provided
             if extra_feats is not None:
                 missing = [c for c in extra_feats if c not in data.columns]
                 if missing:
                     raise KeyError(f"Missing columns for extra_features: {missing}")
 
-            # Train regardless of whether extra_feats was provided
             self.model, self.hist, loaders = train_baselstm(data, cfg)
             self._val_loader = loaders[1]
+            self.global_scalers = {self.ticker: loaders[0].dataset.scaler}
             return self
 
         # -------------------------------
         # GARCH family (ticker-specific)
         # -------------------------------
-        elif self.method in ["garch", "egarch", "gjr"]:
+        if self.method in ["garch", "egarch", "gjr"]:
             print(f"📈 Fitting {self.method.upper()} Forecaster...")
-            # Ensure single-ticker data
             if "ticker" in data.columns and data["ticker"].nunique() > 1:
                 if not self.ticker:
                     self.ticker = data["ticker"].iloc[0]
@@ -267,10 +183,9 @@ class VolSenseForecaster:
         # -------------------------------
         # Global LSTM (shared model)
         # -------------------------------
-        elif self.method == "global_lstm":
+        if self.method == "global_lstm":
             print("🌐 Training GlobalVolForecaster...")
             cfg = GlobalTrainConfig(
-                # Data & Windowing
                 window=self.kwargs.get("window", 75),
                 horizons=self.kwargs.get("horizons", [1, 5, 10]),
                 stride=self.kwargs.get("stride", 3),
@@ -280,14 +195,14 @@ class VolSenseForecaster:
                 embargo_days=self.kwargs.get("embargo_days", 0),
                 target_col=self.kwargs.get("target_col", "realized_vol_log"),
                 extra_features=extra_feats,
-                
-                # Training Dynamics
                 epochs=self.kwargs.get("epochs", 45),
                 lr=self.kwargs.get("lr", 3e-4),
                 batch_size=self.kwargs.get("batch_size", 256),
                 device=self.device,
-                
-                # Architecture & Regularization
+                seed=self.kwargs.get("seed", None),
+                emb_dim=self.kwargs.get("emb_dim", 16),
+                hidden_dim=self.kwargs.get("hidden_dim", 160),
+                num_layers=self.kwargs.get("num_layers", 3),
                 dropout=self.kwargs.get("dropout", 0.15),
                 use_layernorm=self.kwargs.get("use_layernorm", True),
                 separate_heads=self.kwargs.get("separate_heads", True),
@@ -295,28 +210,21 @@ class VolSenseForecaster:
                 residual_head=self.kwargs.get("residual_head", True),
                 feat_dropout_p=self.kwargs.get("feat_dropout_p", 0.1),
                 variational_dropout_p=self.kwargs.get("variational_dropout_p", 0.1),
-                
-                # Training Strategy
                 early_stop=self.kwargs.get("early_stop", True),
                 patience=self.kwargs.get("patience", 10),
                 cosine_schedule=self.kwargs.get("cosine_schedule", True),
                 cosine_restarts=self.kwargs.get("cosine_restarts", True),
                 grad_clip=self.kwargs.get("grad_clip", 1.0),
                 loss_horizon_weights=self.kwargs.get("loss_horizon_weights", None),
-                
-                # Data Loading & Augmentation
                 oversample_high_vol=self.kwargs.get("oversample_high_vol", False),
                 dynamic_window_jitter=self.kwargs.get("dynamic_window_jitter", 0),
-                num_workers=self.kwargs.get("num_workers", 2),
-                pin_memory=self.kwargs.get("pin_memory", True),
-                
-                # EMA
+                num_workers=self.kwargs.get("num_workers", 0),
+                pin_memory=self.kwargs.get("pin_memory", False),
                 use_ema=self.kwargs.get("use_ema", True),
                 ema_decay=self.kwargs.get("ema_decay", 0.995),
             )
             self.cfg = cfg
 
-            # Validate extra features for Global LSTM if provided
             if extra_feats is not None:
                 missing = [c for c in extra_feats if c not in data.columns]
                 if missing:
@@ -330,25 +238,25 @@ class VolSenseForecaster:
             self.global_scalers = scalers
             self.global_window = cfg.window
             if self.kwargs.get("global_ckpt_path"):
-                # Split path into dir and version
                 ckpt_path = self.kwargs["global_ckpt_path"]
-                save_dir = os.path.dirname(ckpt_path)
+                save_dir = os.path.dirname(ckpt_path) or "."
                 version = os.path.basename(ckpt_path)
                 save_checkpoint(model, cfg, version, save_dir, t2i, feats, scalers)
             return self
 
         # -------------------------------
-        # 🧠 VolNetX (Transformer-Hybrid)
+        # VolNetX (Transformer-Hybrid)
         # -------------------------------
-        elif self.method == "volnetx":
+        if self.method == "volnetx":
             print("🧠 Training VolNetX Hybrid Model...")
-            
-            # 1. Config
+            horizons = self.kwargs.get("horizons", [1, 5, 10])
+            default_weights = self.kwargs.get("loss_horizon_weights", None)
             cfg = VolNetXConfig(
                 window=self.kwargs.get("window", 65),
-                horizons=self.kwargs.get("horizons", [1, 5, 10]),
+                horizons=list(horizons) if isinstance(horizons, (list, tuple)) else [int(horizons)],
                 input_size=self.kwargs.get("input_size", 16),
                 hidden_dim=self.kwargs.get("hidden_dim", 160),
+                emb_dim=self.kwargs.get("emb_dim", 16),
                 num_layers=self.kwargs.get("num_layers", 2),
                 dropout=self.kwargs.get("dropout", 0.2),
                 feat_dropout=self.kwargs.get("feat_dropout", 0.0),
@@ -356,229 +264,206 @@ class VolSenseForecaster:
                 epochs=self.kwargs.get("epochs", 20),
                 batch_size=self.kwargs.get("batch_size", 64),
                 device=self.device,
+                seed=self.kwargs.get("seed", None),
                 use_transformer=self.kwargs.get("use_transformer", True),
+                use_ticker_embedding=self.kwargs.get("use_ticker_embedding", True),
                 use_feature_attention=self.kwargs.get("use_feature_attention", True),
+                separate_heads=self.kwargs.get("separate_heads", True),
+                use_layernorm=self.kwargs.get("use_layernorm", True),
                 val_mode=self.kwargs.get("val_mode", "causal"),
                 val_start=self.kwargs.get("val_start", None),
                 val_end=self.kwargs.get("val_end", None),
-                loss_horizon_weights=self.kwargs.get("loss_horizon_weights", (0.55, 0.25, 0.20)),
+                embargo_days=self.kwargs.get("embargo_days", 0),
+                target_col=self.kwargs.get("target_col", "realized_vol_log"),
+                loss_horizon_weights=default_weights,
                 loss_type=self.kwargs.get("loss_type", "mse"),
                 cosine_schedule=self.kwargs.get("cosine_schedule", False),
                 grad_clip=self.kwargs.get("grad_clip", 0.5),
                 weight_decay=self.kwargs.get("weight_decay", 1e-4),
                 patience=self.kwargs.get("patience", 5),
                 early_stop=self.kwargs.get("early_stop", True),
+                extra_features=extra_feats,
             )
-            cfg.extra_features = extra_feats 
             self.cfg = cfg
 
-            # 2. Prepare Data
+            if extra_feats is not None:
+                missing = [c for c in extra_feats if c not in data.columns]
+                if missing:
+                    raise KeyError(f"Missing columns for extra_features: {missing}")
+
             print(f"   ↳ Building VolNetX dataset ({cfg.val_mode} mode)...")
-            features = ["return"] + (extra_feats or [])
+            features = ["return"] + list(extra_feats or [])
             cfg.input_size = len(features)
-            
-            # 🚀 UPDATED: unpack the scaler returned by build_volnetx_dataset
+
             t2i, train_loader, val_loader, _, _, scaler = build_volnetx_dataset(
-                data, 
+                data,
                 features=features,
-                target_col="realized_vol_log",
-                config=cfg
+                target_col=cfg.target_col,
+                config=cfg,
             )
-            
             self.global_ticker_to_id = t2i
             self.global_window = cfg.window
-            
-            # 🚀 Store the scaler dictionary directly
-            # build_volnetx_dataset now returns a dict {ticker: scaler}
-            if isinstance(scaler, dict):
-                self.global_scalers = scaler
-            else:
-                # Fallback for legacy behavior (should not happen with new volnetx.py)
-                self.global_scalers = {t: scaler for t in t2i.keys()}
+            self.global_scalers = (
+                scaler if isinstance(scaler, dict) else {t: scaler for t in t2i}
+            )
 
-            # 3. Train
             print("   ↳ Starting training loop...")
-            model = train_volnetx(cfg, train_loader, val_loader, n_tickers=len(t2i))
-            self.model = model
+            self.model = train_volnetx(cfg, train_loader, val_loader, n_tickers=len(t2i))
 
-            # 4. Save
             if self.kwargs.get("global_ckpt_path"):
-                 self.save(
-                    save_dir=os.path.dirname(self.kwargs["global_ckpt_path"]),
-                    version=os.path.basename(self.kwargs["global_ckpt_path"]),
-                    device=self.device
+                ckpt_path = self.kwargs["global_ckpt_path"]
+                self.save(
+                    save_dir=os.path.dirname(ckpt_path) or ".",
+                    version=os.path.basename(ckpt_path),
+                    device=self.device,
                 )
             return self
 
-        else:
-            raise ValueError(f"Unknown method: {self.method}")
+        raise ValueError(f"Unknown method: {self.method}")
 
     # ============================================================
-    # 🔮 Prediction
+    # Prediction
     # ============================================================
-    def predict(self, data=None, mode=None):
-        """
-        Generate forecasts (and realized-aligned evaluations when available).
+    def _predict_global_sliding(
+        self,
+        data: pd.DataFrame,
+        model_name: str,
+        horizons: list[int],
+        desc: str,
+    ) -> pd.DataFrame:
+        """Unified sliding-window evaluation loop for ``global_lstm`` and ``volnetx``."""
+        if not self.global_scalers:
+            raise RuntimeError("Model has no scalers. Was it trained correctly?")
+        if self.global_window is None:
+            raise RuntimeError("Model window is unset. Call .fit() before .predict().")
 
-        LSTM: returns eval-set predictions for the trained ticker on realized scale.
-        Global LSTM: performs rolling realized-aligned evaluation across tickers; requires `data`.
-        VolNetX: returns rolling forecasts with realized vol alignment.
-        GARCH family: returns rolling 1-day forecasts with realized vol alignment.
+        data = data.sort_values(["ticker", "date"]).reset_index(drop=True)
+        features = ["return"] + list(getattr(self.cfg, "extra_features", None) or [])
 
-        :param data: Input DataFrame required for 'global_lstm' evaluation; ignored for 'lstm' and GARCH.
-        :type data: pandas.DataFrame or None
-        :param mode: Optional override for prediction mode (unused in current implementations).
-        :type mode: str or None
-        :raises ValueError: If 'global_lstm' is used without providing `data`, or if method is unknown.
-        :raises RuntimeError: If GARCH model has not been fitted prior to prediction.
-        :return: Standardized forecast-evaluation DataFrame with columns ['asof_date','date','ticker','horizon','forecast_vol','realized_vol','model'].
-        :rtype: pandas.DataFrame
-        """
-        mode = mode or self.mode
-        horizons = getattr(self.cfg, "horizons", [1])
+        for h in horizons:
+            data[f"realized_shift_{h}d"] = data.groupby("ticker")["realized_vol"].shift(-h)
+
+        preds_all: list[np.ndarray] = []
+        actuals_all: list[np.ndarray] = []
+        dates_all: list[np.ndarray] = []
+        tickers_all: list[np.ndarray] = []
+
+        self.model.to(self.device)
+        self.model.eval()
+
+        for ticker, df_t in tqdm(data.groupby("ticker"), desc=desc):
+            df_t = df_t.dropna(subset=["realized_vol", *features]).reset_index(drop=True)
+            if len(df_t) < self.global_window:
+                continue
+
+            ticker_id = (
+                self.global_ticker_to_id.get(ticker) if self.global_ticker_to_id else None
+            )
+            if ticker_id is None:
+                continue
+
+            scaler = self.global_scalers.get(ticker)
+            if scaler is None:
+                continue
+
+            feat_scaled = scaler.transform(df_t[features].astype(float).fillna(0.0)).astype(
+                np.float32
+            )
+            windows, asof_indices = _build_sliding_windows(feat_scaled, self.global_window)
+            if len(windows) == 0:
+                continue
+
+            x_batch = torch.tensor(windows, dtype=torch.float32, device=self.device)
+            t_batch = torch.full(
+                (len(windows),), ticker_id, dtype=torch.long, device=self.device
+            )
+
+            with torch.no_grad():
+                preds_batch = self.model(t_batch, x_batch).detach().cpu().numpy()
+
+            if preds_batch.ndim == 1:
+                preds_batch = preds_batch[:, None]
+
+            target_name = str(getattr(self.cfg, "target_col", "realized_vol_log")).lower()
+            preds_realized = np.exp(preds_batch) if "log" in target_name else preds_batch
+            window_dates = df_t["date"].to_numpy()[asof_indices]
+            realized_matrix = np.column_stack(
+                [df_t[f"realized_shift_{h}d"].to_numpy()[asof_indices] for h in horizons]
+            )
+
+            valid_mask = ~np.all(np.isnan(realized_matrix), axis=1)
+            if np.any(valid_mask):
+                preds_all.append(preds_realized[valid_mask])
+                actuals_all.append(realized_matrix[valid_mask])
+                dates_all.append(window_dates[valid_mask])
+                tickers_all.append(np.full(int(np.sum(valid_mask)), ticker))
+
+        if not preds_all:
+            return pd.DataFrame()
+
+        df_out = make_forecast_df(
+            preds=np.vstack(preds_all),
+            actuals=np.vstack(actuals_all),
+            dates=np.concatenate(dates_all),
+            tickers=np.concatenate(tickers_all),
+            horizons=horizons,
+            model_name=model_name,
+        )
+        return df_out.dropna(subset=["realized_vol"]).reset_index(drop=True)
+
+    def predict(self, data: pd.DataFrame | None = None, mode: str | None = None) -> pd.DataFrame:
+        """Generate forecasts on the realized volatility scale."""
+        _ = mode or self.mode
+        raw_horizons = getattr(self.cfg, "horizons", [1])
+        horizons = (
+            [raw_horizons] if isinstance(raw_horizons, int) else [int(h) for h in raw_horizons]
+        )
         model_name = (
             "GlobalVolForecaster"
             if self.method == "global_lstm"
             else ("BaseLSTM" if self.method == "lstm" else self.method.upper())
         )
 
-        # -------------------------------
-        # LSTM (Ticker-specific)
-        # -------------------------------
         if self.method == "lstm":
             preds, actuals = evaluate_baselstm(
                 self.model, self._val_loader, self.cfg, device=self.device
             )
             preds = np.asarray(preds)
             actuals = np.asarray(actuals)
-            dates = getattr(
-                self._val_loader.dataset, "sample_dates", [None] * len(preds)
-            )
+            dates = getattr(self._val_loader.dataset, "sample_dates", [None] * len(preds))
             tickers = np.repeat(self.ticker, len(preds))
-
-            # convert from log-vol to realized scale
-            preds_realized = np.exp(preds)
-            actuals_realized = np.exp(actuals)
-
+            is_log_target = "log" in str(getattr(self.cfg, "target_col", "realized_vol")).lower()
+            preds_out = np.exp(preds) if is_log_target else preds
+            actuals_out = np.exp(actuals) if is_log_target else actuals
             return make_forecast_df(
-                preds_realized, actuals_realized, dates, tickers, horizons, model_name
+                preds_out, actuals_out, dates, tickers, horizons, model_name
             )
 
-        # -------------------------------
-        # Global LSTM (Multi-Ticker, Realized-Aligned Evaluation)
-        # -------------------------------
-        elif self.method == "global_lstm":
+        if self.method == "global_lstm":
             if data is None:
-                raise ValueError(
-                    "GlobalLSTM requires input DataFrame with multiple tickers."
-                )
-
-            data = data.sort_values(["ticker", "date"]).reset_index(drop=True)
-            horizons = self.cfg.horizons
-
-            # Compute future realized vols for alignment
-            for h in horizons:
-                data[f"realized_shift_{h}d"] = data.groupby("ticker")[
-                    "realized_vol"
-                ].shift(-h)
-
-            preds_all, actuals_all, dates_all, tickers_all = [], [], [], []
-
-            # Rolling evaluation (vectorized within ticker)
-            for ticker, df_t in tqdm(
-                data.groupby("ticker"), desc="Rolling eval forecasts"
-            ):
-                df_t = df_t.dropna(subset=["realized_vol"]).reset_index(drop=True)
-                
-                # Skip tickers with insufficient data
-                if len(df_t) <= self.global_window:
-                    continue
-                
-                ticker_id = self.global_ticker_to_id.get(ticker)
-                if ticker_id is None:
-                    continue
-                
-                # Get scaler for this ticker
-                scaler = self.global_scalers.get(ticker)
-                if scaler is None:
-                    continue
-                
-                # 🚀 VECTORIZED: Build feature matrix
-                features = ["return"] + (getattr(self.cfg, "extra_features", []) or [])
-                feat_data = df_t[features].values.astype(np.float32)
-                
-                # Apply per-ticker scaling
-                feat_scaled = scaler.transform(feat_data)
-                
-                # 🚀 VECTORIZED: Sliding window construction using stride tricks
-                n_windows = len(df_t) - self.global_window
-                if n_windows <= 0:
-                    continue
-                
-                shape = (n_windows, self.global_window, len(features))
-                strides = (feat_scaled.strides[0], feat_scaled.strides[0], feat_scaled.strides[1])
-                windows = np.lib.stride_tricks.as_strided(feat_scaled, shape=shape, strides=strides)
-                
-                # 🚀 VECTORIZED: Batch inference (all windows at once)
-                x_batch = torch.tensor(windows, dtype=torch.float32).to(self.device)
-                t_batch = torch.full((n_windows,), ticker_id, dtype=torch.long).to(self.device)
-                
-                with torch.no_grad():
-                    preds_batch = self.model(t_batch, x_batch).cpu().numpy()  # Shape: (n_windows, n_horizons)
-                
-                # Convert from log-vol to realized scale
-                preds_realized = np.exp(preds_batch)
-                
-                # Align with dates and realized values
-                window_dates = df_t["date"].iloc[self.global_window:].values
-                
-                # Build realized values matrix
-                realized_matrix = np.column_stack([
-                    df_t[f"realized_shift_{h}d"].iloc[self.global_window:].values
-                    for h in horizons
-                ])
-                
-                # Filter out rows with all NaN realized values
-                valid_mask = ~np.all(np.isnan(realized_matrix), axis=1)
-                
-                if np.any(valid_mask):
-                    preds_all.append(preds_realized[valid_mask])
-                    actuals_all.append(realized_matrix[valid_mask])
-                    dates_all.extend(window_dates[valid_mask])
-                    tickers_all.extend([ticker] * np.sum(valid_mask))
-
-
-            # Convert to arrays
-            if not preds_all:
-                return pd.DataFrame()  # No valid predictions
-                
-            preds_all = np.vstack(preds_all)
-            actuals_all = np.vstack(actuals_all)
-
-            # Build standardized DataFrame
-            df_out = make_forecast_df(
-                preds=preds_all,
-                actuals=actuals_all,
-                dates=dates_all,
-                tickers=tickers_all,
+                raise ValueError("GlobalLSTM requires input DataFrame with multiple tickers.")
+            df_out = self._predict_global_sliding(
+                data,
+                model_name="GlobalVolForecaster",
                 horizons=horizons,
-                model_name="GlobalVolForecaster"
+                desc="Rolling eval forecasts",
             )
-
-            df_out = df_out.dropna(subset=["realized_vol"]).reset_index(drop=True)
             print(
                 f"✅ GlobalVolForecaster realized-aligned evaluation complete ({len(df_out)} rows)."
             )
             return df_out
-        
-        # 3. VolNetX (Isolated Path)
-        elif self.method == "volnetx":
-            if data is None: raise ValueError("VolNetX requires input DataFrame.")
-            return self._predict_volnetx(data, model_name, horizons)
-        # -------------------------------
-        # GARCH Family (Ticker-specific)
-        # -------------------------------
-        elif self.method in ("garch", "egarch", "gjr"):
+
+        if self.method == "volnetx":
+            if data is None:
+                raise ValueError("VolNetX requires input DataFrame.")
+            return self._predict_global_sliding(
+                data,
+                model_name=model_name,
+                horizons=horizons,
+                desc="VolNetX Forecasts",
+            )
+
+        if self.method in ("garch", "egarch", "gjr"):
             if self.model is None:
                 raise RuntimeError("GARCH model not fitted yet. Call .fit() first.")
             ticker = self.ticker
@@ -615,167 +500,50 @@ class VolSenseForecaster:
                 ]
             ]
 
-        else:
-            raise ValueError(f"Unknown method: {self.method}")
-        
-    # ============================================================
-    # 🧪 VolNetX Specific Prediction Loop
-    # ============================================================
-    def _predict_volnetx(self, data, model_name, horizons):
-        """
-        Isolated prediction loop for VolNetX.
-        Handles per-ticker scaling using the stored scaler dictionary.
-        """
-        data = data.sort_values(["ticker", "date"]).reset_index(drop=True)
-        features = ["return"] + (getattr(self.cfg, "extra_features", []) or [])
-        
-        # Compute targets for alignment (shifted realized vol)
-        for h in horizons:
-            data[f"realized_shift_{h}d"] = data.groupby("ticker")["realized_vol"].shift(-h)
-
-        preds_all, actuals_all, dates_all, tickers_all = [], [], [], []
-        self.model.eval()
-        
-        # Validation: Ensure we have scalers
-        if not self.global_scalers:
-            raise RuntimeError("Model has no scalers. Was it trained correctly?")
-
-        # 🚀 CRITICAL FIX: Iterate tickers and look up specific scaler
-        for ticker, df_t in tqdm(data.groupby("ticker"), desc="VolNetX Forecasts"):
-            # Clean data
-            df_t = df_t.dropna(subset=["realized_vol"] + features).reset_index(drop=True)
-            
-            # 1. Check Ticker Existence (Model & Scaler)
-            if self.global_ticker_to_id and ticker not in self.global_ticker_to_id:
-                continue
-            
-            # 2. Retrieve Per-Ticker Scaler
-            if ticker not in self.global_scalers:
-                # If we didn't see this ticker during training, we can't scale it.
-                continue
-
-            tid = self.global_ticker_to_id.get(ticker, 0)
-            scaler = self.global_scalers[ticker]
-            
-            # 3. Apply Scaling
-            # transform() returns numpy array, fillna(0.0) prevents NaN propagation
-            input_data = scaler.transform(df_t[features].fillna(0.0))
-            input_data = input_data.astype(np.float32)
-            
-            dates = df_t["date"].values
-            realized_map = {h: df_t[f"realized_shift_{h}d"].values for h in horizons}
-            
-            if len(df_t) <= self.global_window: continue
-            
-            # Vectorized Sliding Window construction
-            shape = (len(input_data) - self.global_window, self.global_window, len(features))
-            strides = (input_data.strides[0], input_data.strides[0], input_data.strides[1])
-            windows = np.lib.stride_tricks.as_strided(input_data, shape=shape, strides=strides)
-            
-            # To Tensor
-            x_batch = torch.tensor(windows, dtype=torch.float32).to(self.device) 
-            t_batch = torch.full((len(windows),), tid, dtype=torch.long).to(self.device) 
-            
-            # Inference
-            with torch.no_grad():
-                preds = self.model(t_batch, x_batch).cpu().numpy()
-            
-            # Inverse Log Transform (Model predicts log_vol)
-            preds_realized = np.exp(preds)
-            
-            # Alignment Logic
-            valid_indices = np.arange(self.global_window - 1, len(df_t) - 1)
-            current_dates = dates[valid_indices]
-            realized_matrix = np.stack([realized_map[h][valid_indices] for h in horizons], axis=1)
-            
-            # Filter valid targets
-            mask = ~np.all(np.isnan(realized_matrix), axis=1)
-            
-            if np.sum(mask) > 0:
-                preds_all.append(preds_realized[mask])
-                actuals_all.append(realized_matrix[mask])
-                dates_all.append(current_dates[mask])
-                tickers_all.append(np.full(np.sum(mask), ticker))
-
-        if not preds_all: return pd.DataFrame()
-        
-        return make_forecast_df(
-            np.concatenate(preds_all), 
-            np.concatenate(actuals_all), 
-            np.concatenate(dates_all), 
-            np.concatenate(tickers_all), 
-            horizons, model_name
-        ).dropna().reset_index(drop=True)
+        raise ValueError(f"Unknown method: {self.method}")
 
     # ============================================================
-    # 💾 Unified Checkpoint Saving (BaseLSTM + GlobalVolForecaster)
+    # Unified Checkpoint Saving
     # ============================================================
     def save(
-        self, save_dir: str = "models", version: str = "latest", device: str = "cpu"
-    ):
+        self,
+        save_dir: str = "models",
+        version: str = "latest",
+        device: str = "cpu",
+        *,
+        save_legacy_pickles: bool = False,
+    ) -> dict:
+        """Save trained neural model in portable ``.meta.json`` + ``.pth`` format.
+
+        Supports ``cpu``, ``cuda``, ``mps``, and ``auto`` devices.
         """
-        Save trained model and training artifacts in standardized VolSense formats.
-
-        Produces:
-        - <stem>_full.pkl
-        - <stem>_bundle.pkl
-        - <stem>.meta.json + <stem>.pt
-
-        :param save_dir: Directory to store model artifacts.
-        :param version: Version tag (e.g., 'v507').
-        :param device: 'cpu' or 'cuda' (model will be moved to this device for serialization).
-        :returns: meta dict produced by save_checkpoint utility.
-        :rtype: dict
-        """
-        import os
-        from volsense_core.utils.checkpoint_utils import save_checkpoint
-
         os.makedirs(save_dir, exist_ok=True)
+        resolved = resolve_device(device)
+        self.model.to(resolved)
+        print(f"💾 Preparing to save model on device: {str(resolved).upper()}")
 
-        # --- Validate device ---
-        device = device.lower()
-        if device not in ("cpu", "cuda"):
-            raise ValueError("Device must be 'cpu' or 'cuda'")
-
-        # --- Move model to the requested device ---
-        self.model.to(device)
-        print(f"💾 Preparing to save model on device: {device.upper()}")
-
-        # --- Identify model type ---
         model_class = self.model.__class__.__name__.lower()
         if "lstm" in model_class:
             arch_type = "baselstm" if "base" in model_class else "globalvolforecaster"
         else:
             arch_type = model_class
 
-        # --- Compose version tag ---
         version_tag = f"{arch_type}_{version}"
 
-        # --- Extract features and ticker mappings ---
-        # Explicitly construct the full feature list to match training behavior
-        if arch_type == "globalvolforecaster":
-            # GlobalVolForecaster uses ["return"] + extra_features
-            extra_feats = getattr(self.cfg, "extra_features", None) or []
-            features = ["return"] + extra_feats
-            ticker_to_id = getattr(self, "global_ticker_to_id", None)
-        elif arch_type == "volnetx":
-            # VolNetX also uses ["return"] + extra_features
-            extra_feats = getattr(self.cfg, "extra_features", None) or []
-            features = ["return"] + extra_feats
+        if arch_type in ("globalvolforecaster", "volnetx"):
+            extra_feats = list(getattr(self.cfg, "extra_features", None) or [])
+            features = ["return", *extra_feats]
             ticker_to_id = getattr(self, "global_ticker_to_id", None)
         elif arch_type == "baselstm":
-            # BaseLSTM may have explicit features or use extra_features
             features = getattr(self.cfg, "features", None)
             if features is None:
-                extra_feats = getattr(self.cfg, "extra_features", None) or []
-                features = ["return"] + extra_feats if extra_feats else ["return"]
+                extra_feats = list(getattr(self.cfg, "extra_features", None) or [])
+                features = ["return", *extra_feats] if extra_feats else ["return"]
             ticker_to_id = {getattr(self, "ticker", "TICKER"): 0}
         else:
-            # Fallback for unknown architectures
             features = getattr(self.cfg, "features", ["return"])
             ticker_to_id = {}
 
-        # --- Call the centralized saver ---
         meta = save_checkpoint(
             model=self.model,
             cfg=self.cfg,
@@ -784,12 +552,15 @@ class VolSenseForecaster:
             ticker_to_id=ticker_to_id,
             features=features,
             scalers=self.global_scalers,
+            save_legacy_pickles=save_legacy_pickles,
         )
 
-        print(f"\n✅ Model saved successfully in {save_dir}: {version_tag}")
-        print("   Formats generated: .full.pkl, _bundle.pkl, .meta.json + .pth")
-        print(f"   Serialized on device: {device.upper()}")
-        print(
-            "   🔁 Ready for reloading via: load_model(..., checkpoints_dir='models')"
+        formats = (
+            ".meta.json + .pth, .full.pkl, _bundle.pkl"
+            if save_legacy_pickles
+            else ".meta.json + .pth"
         )
+        print(f"\n✅ Model saved successfully in {save_dir}: {version_tag}")
+        print(f"   Formats generated: {formats}")
+        print(f"   Serialized from device: {str(resolved).upper()}")
         return meta

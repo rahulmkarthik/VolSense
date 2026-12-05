@@ -1,6 +1,7 @@
 include README.md
-include LICENSE
 
 recursive-include volsense_core *
 recursive-include volsense_inference *
-recursive-include models *.pt *.pkl *.json *.meta.json
+recursive-include models *.pt *.pth *.pkl *.json *.meta.json
+
+global-exclude __pycache__ *.py[cod]

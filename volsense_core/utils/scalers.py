@@ -1,150 +1,120 @@
-import torch
+"""Minimal sklearn-like standard scaler implemented with PyTorch tensors."""
+
+from __future__ import annotations
+
+from typing import Any
+
 import numpy as np
 import pandas as pd
-from typing import Any, Optional, List
+import torch
 
 
 class TorchStandardScaler:
-    """
-    Minimal sklearn-like scaler implemented with PyTorch tensors.
+    """Minimal sklearn-like scaler implemented with PyTorch tensors.
 
-    Records feature names when fit() is called with a pandas.DataFrame,
-    returns numpy arrays from transform()/inverse_transform() (pandas-friendly),
-    and exposes state_dict()/load_state_dict() for checkpoint persistence.
-
-    :ivar mean_: Row vector (1, n_features) of feature means as torch.Tensor.
-    :ivar std_: Row vector (1, n_features) of feature std devs as torch.Tensor.
-    :ivar feature_names_in_: Optional ordered list of feature names seen during fit().
+    Records feature names strictly during ``fit()`` when called with a
+    :class:`pandas.DataFrame`, returns NumPy arrays from ``transform()`` and
+    ``inverse_transform()``, and exposes JSON-safe ``state_dict()`` /
+    ``load_state_dict()`` for portable checkpoint persistence.
     """
 
     def __init__(self) -> None:
         """Initialize empty scaler state."""
-        self.mean_: Optional[torch.Tensor] = None
-        self.std_: Optional[torch.Tensor] = None
-        self.feature_names_in_: Optional[List[str]] = None
+        self.mean_: torch.Tensor | None = None
+        self.std_: torch.Tensor | None = None
+        self.feature_names_in_: list[str] | None = None
 
     def _is_dataframe(self, X: Any) -> bool:
-        """
-        Determine whether X is a pandas DataFrame.
-
-        :param X: Input to check.
-        :return: True if X is a pandas.DataFrame, else False.
-        """
+        """Determine whether ``X`` is a pandas DataFrame."""
         return isinstance(X, pd.DataFrame)
 
-    def _to_tensor(self, X: Any) -> torch.Tensor:
-        """
-        Convert input to a torch.float32 tensor.
+    def _to_tensor(self, X: Any, *, record_feature_names: bool = False) -> torch.Tensor:
+        """Convert input to a ``torch.float32`` tensor.
 
-        If X is a DataFrame, record column names in feature_names_in_ and
-        convert the underlying numpy values to a torch tensor.
-
-        :param X: Array-like / DataFrame / torch.Tensor input
-        :return: torch.Tensor of dtype float32
+        Only records ``feature_names_in_`` when ``record_feature_names=True`` (i.e., inside
+        ``fit()``) so ``transform()`` and ``inverse_transform()`` never mutate fitted metadata.
         """
         if self._is_dataframe(X):
-            # preserve input column ordering
-            self.feature_names_in_ = list(X.columns)
-            arr = X.values.astype(float)
-            return torch.as_tensor(arr, dtype=torch.float32)
+            if record_feature_names:
+                self.feature_names_in_ = list(X.columns)
+            arr = X.to_numpy(dtype=np.float32, copy=True)
+            return torch.from_numpy(arr)
+        if record_feature_names:
+            self.feature_names_in_ = None
         if isinstance(X, np.ndarray):
-            return torch.as_tensor(X.astype(float), dtype=torch.float32)
+            return torch.from_numpy(np.array(X, dtype=np.float32, copy=True))
         if isinstance(X, torch.Tensor):
             return X.to(torch.float32)
-        # fallback conversion
-        return torch.as_tensor(np.asarray(X, dtype=float), dtype=torch.float32)
+        return torch.from_numpy(np.array(X, dtype=np.float32, copy=True))
 
-    def fit(self, X: Any) -> "TorchStandardScaler":
-        """
-        Compute the per-feature mean and std dev from X and store them.
-
-        If X is a pandas.DataFrame, the column names are recorded in
-        feature_names_in_ for later alignment.
-
-        :param X: Training data (DataFrame, ndarray or tensor) with shape (n_samples, n_features)
-        :return: self
-        """
-        Xt = self._to_tensor(X)
-        # store as row vectors (1, n_features)
-        self.mean_ = Xt.mean(dim=0, keepdim=True)
-        # unbiased=False to match sklearn's default population std behaviour for transformers
-        self.std_ = Xt.std(dim=0, keepdim=True, unbiased=False)
+    def fit(self, X: Any) -> TorchStandardScaler:
+        """Compute per-feature mean and population standard deviation from ``X``."""
+        Xt = self._to_tensor(X, record_feature_names=True)
+        if Xt.ndim == 1:
+            Xt = Xt.unsqueeze(-1)
+        self.mean_ = Xt.mean(dim=0, keepdim=True).detach().cpu()
+        self.std_ = Xt.std(dim=0, keepdim=True, unbiased=False).detach().cpu()
         return self
 
     def transform(self, X: Any) -> np.ndarray:
-        """
-        Scale X using stored mean_ and std_.
-
-        :param X: Data to transform (DataFrame/ndarray/tensor). Must have same number of features as fitted data.
-        :raises RuntimeError: if scaler has not been fitted.
-        :return: numpy.ndarray of transformed data (shape: n_samples, n_features)
-        """
-        Xt = self._to_tensor(X)
+        """Scale ``X`` using stored ``mean_`` and ``std_`` without mutating metadata."""
         if self.mean_ is None or self.std_ is None:
             raise RuntimeError("Scaler must be fitted before calling transform()")
-        out = (Xt - self.mean_) / (self.std_ + 1e-8)
-        return out.cpu().numpy()
+        Xt = self._to_tensor(X, record_feature_names=False)
+        was_1d = Xt.ndim == 1
+        if was_1d:
+            Xt = Xt.unsqueeze(-1)
+        if Xt.shape[-1] != self.mean_.shape[-1]:
+            raise ValueError(
+                f"Feature dimension mismatch: scaler fitted on {self.mean_.shape[-1]} features, "
+                f"received {Xt.shape[-1]}."
+            )
+        mean = self.mean_.to(Xt.device)
+        std = self.std_.to(Xt.device)
+        out = (Xt - mean) / (std + 1e-8)
+        arr = out.detach().cpu().numpy()
+        return arr.squeeze(-1) if was_1d else arr
 
     def fit_transform(self, X: Any) -> np.ndarray:
-        """
-        Fit to X then transform X.
-
-        :param X: Data to fit and transform
-        :return: numpy.ndarray of transformed data
-        """
+        """Fit to ``X`` then transform ``X``."""
         self.fit(X)
         return self.transform(X)
 
     def inverse_transform(self, X: Any) -> np.ndarray:
-        """
-        Undo the scaling operation, returning data on the original scale.
-
-        :param X: Scaled data (array-like or tensor)
-        :raises RuntimeError: if scaler has not been fitted.
-        :return: numpy.ndarray of data on original scale
-        """
-        Xt = self._to_tensor(X)
+        """Undo scaling and return values on the original feature scale."""
         if self.mean_ is None or self.std_ is None:
-            raise RuntimeError(
-                "Scaler must be fitted before calling inverse_transform()"
+            raise RuntimeError("Scaler must be fitted before calling inverse_transform()")
+        Xt = self._to_tensor(X, record_feature_names=False)
+        was_1d = Xt.ndim == 1
+        if was_1d:
+            Xt = Xt.unsqueeze(-1)
+        if Xt.shape[-1] != self.mean_.shape[-1]:
+            raise ValueError(
+                f"Feature dimension mismatch: scaler fitted on {self.mean_.shape[-1]} features, "
+                f"received {Xt.shape[-1]}."
             )
-        out = Xt * (self.std_ + 1e-8) + self.mean_
-        return out.cpu().numpy()
+        mean = self.mean_.to(Xt.device)
+        std = self.std_.to(Xt.device)
+        out = Xt * (std + 1e-8) + mean
+        arr = out.detach().cpu().numpy()
+        return arr.squeeze(-1) if was_1d else arr
 
-    def state_dict(self) -> dict:
-        """
-        Return scaler state as a JSON-serializable dictionary.
-
-        This method enables checkpoint persistence by exporting the scaler's
-        internal parameters (mean, std, feature names) in a format that can
-        be saved to JSON and later restored via load_state_dict().
-
-        :return: Dictionary containing 'mean_', 'std_', and 'feature_names_in_'.
-                 Tensor values are converted to lists for JSON compatibility.
-        :rtype: dict
-        """
+    def state_dict(self) -> dict[str, Any]:
+        """Return scaler state as a JSON-serializable dictionary."""
         return {
             "mean_": self.mean_.tolist() if self.mean_ is not None else None,
             "std_": self.std_.tolist() if self.std_ is not None else None,
-            "feature_names_in_": self.feature_names_in_
+            "feature_names_in_": list(self.feature_names_in_)
+            if self.feature_names_in_ is not None
+            else None,
         }
 
-    def load_state_dict(self, state: dict) -> None:
-        """
-        Restore scaler state from a dictionary.
-
-        This method reconstructs the scaler's internal parameters from a
-        state dictionary previously created by state_dict(). Used during
-        model checkpoint loading.
-
-        :param state: Dictionary containing 'mean_', 'std_', and optionally 'feature_names_in_'.
-        :type state: dict
-        :return: None
-        :rtype: None
-        """
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore scaler state from a dictionary produced by :meth:`state_dict`."""
         if state.get("mean_") is not None:
             self.mean_ = torch.tensor(state["mean_"], dtype=torch.float32)
         if state.get("std_") is not None:
             self.std_ = torch.tensor(state["std_"], dtype=torch.float32)
         if "feature_names_in_" in state:
-            self.feature_names_in_ = state["feature_names_in_"]
+            names = state["feature_names_in_"]
+            self.feature_names_in_ = list(names) if names is not None else None

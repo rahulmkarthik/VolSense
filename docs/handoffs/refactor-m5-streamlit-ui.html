@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Milestone 5: Streamlit Dashboard Refactor &amp; AppTest Verification</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --amber: #d29922; --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 2rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6; max-width: 1080px; margin-inline: auto;
+    }
+    h1, h2, h3 { color: #fff; margin-top: 1.8rem; }
+    h1 { font-size: 1.9rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+    h2 { font-size: 1.35rem; color: var(--accent); }
+    .badge {
+      display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.8rem;
+      font-weight: 600; margin-right: 0.4rem; border: 1px solid var(--border);
+    }
+    .badge.green { background: rgba(63,185,80,0.15); color: var(--green); border-color: rgba(63,185,80,0.4); }
+    .badge.blue { background: rgba(88,166,255,0.15); color: var(--accent); border-color: rgba(88,166,255,0.4); }
+    .badge.purple { background: rgba(188,140,255,0.15); color: var(--purple); border-color: rgba(188,140,255,0.4); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.25rem 1.5rem; margin: 1rem 0;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 0.8rem 0; font-size: 0.92rem; }
+    th, td { padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      background: rgba(110,118,129,0.2); padding: 0.15rem 0.35rem; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em;
+    }
+    pre {
+      background: #090c10; border: 1px solid var(--border); border-radius: 8px;
+      padding: 1rem; overflow-x: auto; font-size: 0.88rem;
+    }
+    pre code { background: transparent; padding: 0; }
+    ul { padding-left: 1.3rem; }
+    li { margin-bottom: 0.35rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; }
+    .kpi { background: #0f141b; border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
+    .kpi .label { font-size: 0.8rem; color: var(--muted); }
+    .kpi .val { font-size: 1.35rem; font-weight: 700; color: #fff; margin-top: 0.2rem; }
+  </style>
+</head>
+<body>
+  <h1>VolSense — Milestone 5 Handoff: Streamlit Dashboard Refactor &amp; AppTest Verification</h1>
+  <div>
+    <span class="badge green">Milestone 5 Complete</span>
+    <span class="badge blue">Branch: refactor/v2-architecture</span>
+    <span class="badge purple">Full Repo Ruff: 0 Errors</span>
+    <span class="badge green">Adversarial Review: 0 High</span>
+  </div>
+
+  <div class="grid" style="margin-top: 1.2rem;">
+    <div class="kpi"><div class="label">dashboard.py Size</div><div class="val">877 → 298 LOC</div></div>
+    <div class="kpi"><div class="label">Pytest Suite</div><div class="val">110 Passed / 1 Skipped</div></div>
+    <div class="kpi"><div class="label">AppTest UI Tests</div><div class="val">11 Offline Tests</div></div>
+    <div class="kpi"><div class="label">Ruff Lint (Entire Repo)</div><div class="val">0 Errors</div></div>
+  </div>
+
+  <h2>1. Plain-English Summary</h2>
+  <div class="card">
+    <p>
+      The legacy 877-line <code>volsense_inference/dashboard.py</code> mixed Streamlit layout, raw
+      model loading, dead code (110-line unused <code>TICKERS</code> list and broken <code>run_volsense</code>),
+      and a 507-iteration disk-write loop directly at module import time. Even worse, loading from the daily
+      cache threw away historical realized volatility and <code>Analytics</code>, causing Tab 2 charts and
+      trader summaries to vanish unless the user waited through a full live market refresh.
+    </p>
+    <p>
+      Milestone 5 completes the v2 architectural refactor by turning <code>dashboard.py</code> into a thin,
+      import-safe UI shell backed by <code>VolSenseService</code> and <code>UniverseSnapshot</code>, and
+      extracting presentation code into <code>volsense_inference/ui/</code>:
+    </p>
+    <ul>
+      <li><strong><code>volsense_inference/ui/charts.py</code>:</strong> Pure dark-mode Plotly builders for the per-ticker realized-vol + multi-horizon term-structure chart (restoring Tab 2 charts on cache loads!), sector treemap heatmap, and sector signal-strength bar chart—hardened against missing columns, <code>NaT</code> dates, <code>±inf</code> values, blank sectors, and duplicate rows.</li>
+      <li><strong><code>volsense_inference/ui/tabs.py</code>:</strong> Modular renderers for all 4 tabs (<code>Overview</code>, <code>Ticker Analytics</code>, <code>Sector View</code>, <code>Signal Table</code>) with CSV exports, safe <code>—</code> formatting for missing/non-finite cells, and a full Sector Deep Dive selectbox exposing all 16+ canonical V507 sectors (fixing the old <code>[:10]</code> slice that hid <code>Technology</code>).</li>
+      <li><strong><code>volsense_inference/dashboard.py</code>:</strong> Wrapped in <code>main()</code> + <code>if __name__ == "__main__":</code> (100% import-safe, with a script-only repo-root bootstrap so <code>streamlit run volsense_inference/dashboard.py</code> works cleanly on Streamlit Community Cloud without editable install). Replaces free-text model entry with a checkpoint-discovery selectbox, resets stale widget keys on model switches, caches derived DataFrames per snapshot, and persists full universe hydration in a single atomic write.</li>
+      <li><strong>Headless <code>AppTest</code> Verification:</strong> Added <code>tests/test_dashboard.py</code> verifying offline startup from cached snapshots, cached Tab 2 charts + <code>Analytics.describe()</code>, ticker search, all 16 V507 sectors, Signal Table filters, model-switching widget resets, empty/error hydration handling, and Streamlit Cloud script bootstrap.</li>
+    </ul>
+  </div>
+
+  <h2>2. Changes &amp; Verification Evidence</h2>
+  <div class="card">
+    <table>
+      <thead>
+        <tr><th>File</th><th>Change Summary</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>volsense_inference/ui/__init__.py</code></td><td>New UI package re-exporting chart builders and tab renderers.</td></tr>
+        <tr><td><code>volsense_inference/ui/charts.py</code></td><td>Pure dark-mode Plotly term-structure, sector treemap (pre-formatted <code>vol_spread_str</code> hover), and sector strength bar builders with <code>na_position="first"</code> date dedup and non-finite guards.</td></tr>
+        <tr><td><code>volsense_inference/ui/tabs.py</code></td><td>Modular 4-tab renderers, safe Styler formatters with unique indices, latest-date alignment across Sector View &amp; Signal Table, and full 16+ sector deep-dive selector.</td></tr>
+        <tr><td><code>volsense_inference/dashboard.py</code></td><td>Refactored from 877 LOC monolith to thin, import-safe shell using <code>VolSenseService</code>, checkpoint discovery selectbox, widget reset on model switch, and script-only Streamlit Cloud bootstrap.</td></tr>
+        <tr><td><code>volsense_inference/service.py</code> &amp; <code>analytics.py</code></td><td>Added <code>get_cache_status()</code>, optional <code>preds_df</code> reuse in <code>describe_ticker()</code>, and missing/unknown-horizon + finiteness guards in <code>Analytics</code>.</td></tr>
+        <tr><td><code>pyproject.toml</code>, <code>uv.lock</code>, <code>requirements-streamlit.txt</code></td><td>Aligned Streamlit floor to <code>streamlit>=1.50</code> to match <code>width="stretch"</code> across buttons, dataframes, and <code>st.plotly_chart</code>.</td></tr>
+        <tr><td><code>tests/test_dashboard.py</code> &amp; <code>tests/test_smoke.py</code></td><td>Added 11 offline UI/AppTest/chart tests and enabled import-safety smoke testing for <code>volsense_inference.dashboard</code> and <code>volsense_inference.ui.*</code>.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Verification Gate Results</h3>
+    <ul>
+      <li><strong>Lint (Entire Repository):</strong> <code>uv run --no-sync ruff check .</code> → <strong>All checks passed (0 errors)</strong>.</li>
+      <li><strong>Test Suite:</strong> <code>uv run --no-sync pytest -v</code> → <strong>110 passed, 1 skipped</strong> (MPS test skipped inside sandbox; verified previously on host M5 Metal GPU).</li>
+      <li><strong>Two-Level + Post-Fix Adversarial Review:</strong> Pass 2 caught 6 High &amp; 5 Medium edge cases (Streamlit Cloud non-editable bootstrap, <code>streamlit>=1.50</code> floor, 16-sector truncation hiding <code>Technology</code>, missing-column/empty-horizon crashes, stale widget keys across model switches). All fixed; fresh-context Pass 3 audit confirmed <strong>0 High issues</strong>, and its 2 Medium + 4 Low polish notes were applied and re-verified.</li>
+    </ul>
+  </div>
+
+  <h2>3. Concept Reference Guide</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Streamlit <code>AppTest</code> (<code>streamlit.testing.v1</code>):</strong> Runs a Streamlit script in-process without launching a browser or HTTP server, letting tests inspect widgets, simulate clicks/text inputs, and assert zero exceptions in ~1 second.</li>
+      <li><strong>Import Safety &amp; Script-Only Bootstrap:</strong> Guarding entrypoint execution under <code>if __name__ == "__main__":</code> lets unit tests and other modules import helpers cleanly; guarding <code>sys.path</code> adjustment under <code>if __package__ in (None, ""):</code> ensures <code>streamlit run path/to/dashboard.py</code> still finds the repository root on Streamlit Community Cloud.</li>
+      <li><strong>Widget Key Lifecycle in Session State:</strong> Streamlit preserves widget values by <code>key</code> across reruns. Clearing snapshot-scoped keys whenever the selected model changes prevents stale tickers or filter options from causing spurious empty-state warnings on the new model.</li>
+      <li><strong>Plotly Treemap <code>customdata</code> Typing:</strong> <code>plotly.express.treemap</code> serializes <code>hover_data</code> into string arrays (and uses <code>"(?)"</code> for aggregated parent tiles), so percentage values should be pre-formatted in Python before binding to <code>hovertemplate</code>.</li>
+    </ul>
+  </div>
+
+  <h2>4. 1-Line Manual Test Command</h2>
+  <div class="card">
+    <p>Run the full offline verification suite or launch the refactored dashboard locally:</p>
+    <pre><code>uv run ruff check . &amp;&amp; uv run pytest -v</code></pre>
+    <pre><code>uv run streamlit run volsense_inference/dashboard.py</code></pre>
+  </div>
+</body>
+</html>

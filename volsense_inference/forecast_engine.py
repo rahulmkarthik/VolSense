@@ -1,363 +1,237 @@
-"""
-volsense_inference.forecast_engine
-=================================
+"""Headless forecasting runtime for pretrained VolSense models."""
 
-High-level forecasting runtime for VolSense.
+from __future__ import annotations
 
-This module exposes the Forecast runtime class which orchestrates data fetching,
-feature engineering, batch inference against a pretrained VolSense model, and
-lightweight analytics and visualization helpers.
+import logging
+from datetime import date, timedelta
+from pathlib import Path
 
-Primary class
--------------
-Forecast
-    - Loads a pretrained model and its artifacts (scalers, metadata, feature list)
-      via volsense_inference.model_loader.load_model.
-    - Prepares recent market data using volsense_core.data.fetch.build_dataset
-      and volsense_core.data.feature_engineering.build_features to ensure the
-      inference inputs match the training-time schema.
-    - Runs batched inference using volsense_inference.predictor.predict_batch,
-      attaches realized volatility values, and exposes an Analytics helper for
-      cross-sectional signal computations and simple plots.
-
-Usage example
--------------
->>> from volsense_inference.forecast_engine import Forecast
->>> f = Forecast(model_version="v507", checkpoints_dir="../models", start="2020-01-01")
->>> preds = f.run(["SPY", "QQQ"])
->>> f.plot("SPY")
-
-Notes
------
-- The Forecast class expects model artifacts to be available in the checkpoints
-  directory (meta + state or supported bundle format). See
-  volsense_inference.model_loader for loading behavior and supported formats.
-- Forecast.plot produces a matplotlib Figure when show=False, otherwise it
-  renders and closes the figure to avoid duplicate captures in notebook contexts.
-
-"""
-
+import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from datetime import datetime, timedelta
 
-from volsense_inference.model_loader import load_model
-from volsense_inference.predictor import predict_batch, attach_realized
-from volsense_core.data.fetch import build_dataset
 from volsense_core.data.feature_engineering import build_features
+from volsense_core.data.fetch import build_dataset
 from volsense_inference.analytics import Analytics
+from volsense_inference.model_loader import load_model
+from volsense_inference.predictor import attach_realized, predict_batch
+
+logger = logging.getLogger(__name__)
+
+
+def _latest_momentum(series: pd.Series, lag: int) -> float:
+    """Compute trailing ``lag``-day simple return on a sorted close price series."""
+    clean = series.dropna()
+    if len(clean) <= lag:
+        return 0.0
+    prev = float(clean.iloc[-(lag + 1)])
+    curr = float(clean.iloc[-1])
+    if not np.isfinite(prev) or not np.isfinite(curr) or prev == 0.0:
+        return 0.0
+    return (curr / prev) - 1.0
 
 
 class Forecast:
-    """
-    High-level runtime interface for volatility forecasting and visualization.
-
-    Orchestrates:
-      - recent data fetch and feature engineering aligned to the trained model,
-      - batched inference for one or more tickers,
-      - attachment of realized volatility for the snapshot date,
-      - light analytics and plotting helpers.
-
-    Attributes
-    ----------
-    model_version : str
-        Version tag of the pretrained model assets to load.
-    checkpoints_dir : str
-        Directory containing model checkpoints and metadata.
-    start : str
-        Earliest date used when fetching recent data to build features.
-    model : object
-        Loaded model ready for batch prediction.
-    meta : dict
-        Model metadata (e.g., horizons, window).
-    scalers : dict
-        Per-ticker scalers used during training.
-    ticker_to_id : dict
-        Mapping of ticker symbols to integer IDs.
-    features : list[str]
-        Feature columns expected by the model.
-    window : int
-        Input window length used by the model.
-    vol_window : int
-        Lookback window for realized volatility computation in feature prep.
-    horizons : list[int]
-        Forecast horizons supported by the model.
-    predictions : pandas.DataFrame | None
-        Last forecast snapshot produced by run().
-    signals : Analytics
-        Analytics helper attached after run().
-    """
+    """High-level runtime interface for snapshot volatility forecasting."""
 
     def __init__(
         self,
-        model_version: str = "v109",
-        checkpoints_dir: str = "models",
+        model_version: str = "volnetx",
+        checkpoints_dir: str | Path | None = None,
         start: str = "2005-01-01",
-    ):
-        """
-        Initialize the Forecast runtime by loading pretrained assets.
-
-        :param model_version: Model version tag to load (e.g., 'v109').
-        :type model_version: str
-        :param checkpoints_dir: Directory containing model checkpoints and metadata.
-        :type checkpoints_dir: str
-        :param start: Start date for fetching recent data to build features.
-        :type start: str
-        """
-        print(f"🚀 Initializing VolSense.Forecast (model={model_version})")
+        device: str = "cpu",
+        lookback_days: int = 200,
+        include_macro: bool | None = None,
+        include_earnings: bool | None = None,
+    ) -> None:
+        logger.info("Initializing VolSense Forecast (model=%s, device=%s)", model_version, device)
         self.model_version = model_version
         self.checkpoints_dir = checkpoints_dir
         self.start = start
+        self.device = device
+        self.lookback_days = int(lookback_days)
 
-        # Load model and assets
-        self.model, self.meta, self.scalers, self.ticker_to_id, self.features = (
-            load_model(model_version=model_version, checkpoints_dir=checkpoints_dir)
+        self.model, self.meta, self.scalers, self.ticker_to_id, self.features = load_model(
+            model_version=model_version,
+            checkpoints_dir=checkpoints_dir,
+            device=device,
         )
 
-        self.window = self.meta.get("window", 40)
-        self.vol_window = (
+        self.window = int(self.meta.get("window", 40))
+        self.vol_window = int(
             self.meta.get("vol_window")
             or self.meta.get("rv_window")
             or self.meta.get("realized_window")
             or 15
         )
-        self.horizons = self.meta.get("horizons", [1])
-        
-        # Validate VolNetX has correct window size
-        if "volnetx" in self.model_version.lower() and self.window < 65:
-            raise ValueError(
-                f"VolNetX requires window >= 65, but got {self.window}. "
-                f"Check model checkpoint metadata at {checkpoints_dir}/{model_version}.meta.json"
-            )
-        
-        print(f"✔ Window={self.window}, Horizons={self.horizons}")
+        raw_horizons = self.meta.get("horizons", [1])
+        self.horizons = (
+            [raw_horizons] if isinstance(raw_horizons, int) else [int(h) for h in raw_horizons]
+        )
 
-        self.predictions = None
+        # Auto-infer macro/earnings flags from model features unless explicitly specified
+        self.include_macro = (
+            any(f.startswith("macro_") for f in self.features)
+            if include_macro is None
+            else bool(include_macro)
+        )
+        self.include_earnings = (
+            ("event_earnings_heat" in self.features)
+            if include_earnings is None
+            else bool(include_earnings)
+        )
+
+        self.predictions: pd.DataFrame | None = None
+        self.df_recent: pd.DataFrame | None = None
+        self.signals: Analytics | None = None
 
     # ------------------------------------------------------------------
     # Data & Forecasting
     # ------------------------------------------------------------------
-    def _prepare_data(self, tickers):
-        """
-        Build a recent, feature-engineered dataset aligned to the trained model.
+    def _prepare_data(
+        self, tickers: list[str], *, show_progress: bool = False
+    ) -> pd.DataFrame:
+        """Fetch recent OHLCV (with ``close`` retained) and engineer model features."""
+        end_date = date.today()
+        start_date = (end_date - timedelta(days=self.lookback_days)).strftime("%Y-%m-%d")
 
-        Steps:
-          1) Fetch recent OHLCV and compute realized volatility with the model's vol_window.
-          2) Apply feature engineering to match training-time feature schema.
-
-        :param tickers: Single ticker or list of tickers to prepare data for.
-        :type tickers: str or list[str]
-        :return: Recent feature DataFrame used for inference.
-        :rtype: pandas.DataFrame
-        """
-        end_date = datetime.today().date()
-        # Increased to 200 days to ensure sufficient data for VolNetX (65-day window + 60-day rolling features)
-        start_date = (end_date - timedelta(days=200)).strftime("%Y-%m-%d")
-        
-        # 1. Fetch Raw Data (Contains 'close')
+        # Request keep_price=True so downstream momentum_5d/10d/20d populate accurately
         df_raw = build_dataset(
             tickers=tickers,
             start=start_date,
-            end=end_date,
+            end=end_date.strftime("%Y-%m-%d"),
             window=self.vol_window,
             cache_dir=None,
-            show_progress=True,
+            show_progress=show_progress,
+            keep_price=True,
         )
-        
-        # 2. Engineer Features (Likely drops 'close')
-        # Enable earnings features for VolNetX (trained with event_earnings_heat)
-        df_recent = build_features(df_raw, include_macro=True, include_earnings=True)
-        
-        # 3. FIX: Merge 'close' back in if it was dropped
+
+        df_recent = build_features(
+            df_raw,
+            include_macro=self.include_macro,
+            include_earnings=self.include_earnings,
+        )
+        df_recent = df_recent.copy()
+        df_recent["ticker"] = df_recent["ticker"].astype(str).str.upper().str.strip()
+
+        # Re-attach close price with aligned datetime64[ns] & normalized uppercase ticker keys
         if "close" in df_raw.columns and "close" not in df_recent.columns:
-            # Merge on keys to ensure alignment
-            df_recent = df_recent.merge(
-                df_raw[["date", "ticker", "close"]], 
-                on=["date", "ticker"], 
-                how="left"
+            price_lookup = df_raw[["date", "ticker", "close"]].copy()
+            price_lookup["date"] = (
+                pd.to_datetime(price_lookup["date"]).dt.tz_localize(None).dt.as_unit("ns")
             )
-            
+            price_lookup["ticker"] = (
+                price_lookup["ticker"].astype(str).str.upper().str.strip().astype("string")
+            )
+            df_recent["date"] = (
+                pd.to_datetime(df_recent["date"]).dt.tz_localize(None).dt.as_unit("ns")
+            )
+            df_recent["ticker"] = df_recent["ticker"].astype("string")
+            df_recent = df_recent.merge(price_lookup, on=["date", "ticker"], how="left")
+            df_recent["ticker"] = df_recent["ticker"].astype(str)
+
         self.df_recent = df_recent
         return df_recent
 
-    def run(self, tickers):
-        """
-        Generate multi-horizon forecasts for one or more tickers.
+    def run(
+        self, tickers: str | list[str], *, show_progress: bool = False
+    ) -> pd.DataFrame:
+        """Generate multi-horizon snapshot forecasts with realized vol and momentum."""
+        ticker_list = [tickers] if isinstance(tickers, str) else list(tickers)
+        ticker_list = list(dict.fromkeys(t.upper().strip() for t in ticker_list))
 
-        Prepares recent data, runs batched predictions, attaches realized volatility,
-        and computes cross-sectional analytics for convenience.
-
-        :param tickers: Ticker symbol or list of symbols to forecast.
-        :type tickers: str or list[str]
-        :return: Forecast snapshot with columns like ['ticker','pred_vol_1','pred_vol_5',...,'realized_vol'].
-        :rtype: pandas.DataFrame
-        """
-        tickers = [tickers] if isinstance(tickers, str) else tickers
-        print(f"\n🌍 Running forecasts for {len(tickers)} tickers...\n")
-
-        df_recent = self._prepare_data(tickers)
+        df_recent = self._prepare_data(ticker_list, show_progress=show_progress)
         preds = predict_batch(
             self.model,
             self.meta,
             df_recent,
-            tickers,
+            ticker_list,
             scalers=self.scalers,
             ticker_to_id=self.ticker_to_id,
             features=self.features,
+            show_progress=show_progress,
         )
         preds = attach_realized(preds, df_recent)
-        
-        # --- NEW: Multi-Horizon Momentum ---
+
+        if preds.empty:
+            self.predictions = preds
+            self.signals = None
+            return preds
+
+        # Multi-horizon price momentum from retained close series
         if "close" in df_recent.columns:
-            # Group once to avoid re-grouping 3 times
-            grp = df_recent.sort_values("date").groupby("ticker")["close"]
-            
-            # Calculate 5d, 10d, 20d momentum (Snapshot of the LATEST value)
-            mom_5 = grp.apply(lambda x: x.pct_change(5).iloc[-1]).rename("momentum_5d")
-            mom_10 = grp.apply(lambda x: x.pct_change(10).iloc[-1]).rename("momentum_10d")
-            mom_20 = grp.apply(lambda x: x.pct_change(20).iloc[-1]).rename("momentum_20d")
-            
-            # Merge all into preds
-            preds = preds.merge(mom_5, on="ticker", how="left")
-            preds = preds.merge(mom_10, on="ticker", how="left")
-            preds = preds.merge(mom_20, on="ticker", how="left")
+            mom_rows = []
+            for tkr, grp in df_recent.sort_values("date").groupby("ticker"):
+                close_s = grp["close"]
+                mom_rows.append(
+                    {
+                        "ticker": str(tkr),
+                        "momentum_5d": _latest_momentum(close_s, 5),
+                        "momentum_10d": _latest_momentum(close_s, 10),
+                        "momentum_20d": _latest_momentum(close_s, 20),
+                    }
+                )
+            mom_df = pd.DataFrame(mom_rows)
+            preds = preds.merge(mom_df, on="ticker", how="left")
+            for col in ("momentum_5d", "momentum_10d", "momentum_20d"):
+                preds[col] = preds[col].fillna(0.0)
         else:
             preds["momentum_5d"] = 0.0
             preds["momentum_10d"] = 0.0
             preds["momentum_20d"] = 0.0
 
         self.predictions = preds
-        print("✅ Forecast complete.")
-
-        # Attach analytics object
         self.signals = Analytics(preds)
         self.signals.compute()
-
         return preds
 
     # ------------------------------------------------------------------
-    # Visualization
+    # Optional Lazy Visualization (headless-safe, no core matplotlib import)
     # ------------------------------------------------------------------
-
     def plot(
         self,
         ticker: str,
         show_vix: bool = False,
-        vix_df: pd.DataFrame = None,
-        show: bool = True,
+        vix_df: pd.DataFrame | None = None,
+        show: bool = False,
     ):
-        """
-        Plot realized volatility history and overlay constant forecast levels by horizon.
-
-        Draws:
-          - Realized volatility time series for recent months.
-          - Horizontal dashed lines for each available predicted horizon.
-          - Optional VIX overlay if provided.
-
-        :param ticker: Ticker symbol to visualize.
-        :type ticker: str
-        :param show_vix: Whether to overlay VIX time series (requires vix_df).
-        :type show_vix: bool
-        :param vix_df: DataFrame with columns ['date','close'] representing VIX levels.
-        :type vix_df: pandas.DataFrame, optional
-        :param show: If True, render the plot and return None; if False, return the Figure.
-        :type show: bool
-        :raises RuntimeError: If .run() has not been called prior to plotting.
-        :raises ValueError: If no forecast results are available for the requested ticker.
-        :return: Matplotlib Figure when show=False; otherwise None.
-        :rtype: matplotlib.figure.Figure or None
-        """
-        if self.predictions is None:
+        """Plot realized volatility history with horizon forecast levels (lazy matplotlib)."""
+        if self.predictions is None or self.df_recent is None:
             raise RuntimeError("No forecasts computed yet. Run .run(ticker) first.")
 
-        preds = self.predictions[self.predictions["ticker"] == ticker]
+        norm_ticker = ticker.upper().strip()
+        preds = self.predictions[self.predictions["ticker"].str.upper() == norm_ticker]
         if preds.empty:
             raise ValueError(f"No forecast results for {ticker}")
 
-        df_t = self.df_recent[self.df_recent["ticker"] == ticker].copy()
-        df_t = df_t.sort_values("date").tail(180)  # last ~6 months
+        import matplotlib.pyplot as plt
 
-        # ─────────────────────────────────────────────────
-        # Dark Mode Styling
-        # ─────────────────────────────────────────────────
+        df_t = (
+            self.df_recent[self.df_recent["ticker"].str.upper() == norm_ticker]
+            .sort_values("date")
+            .tail(180)
+        )
         fig, ax = plt.subplots(figsize=(10, 5))
-        
-        # Dark background colors
-        dark_bg = "#1a1c24"
-        fig.patch.set_facecolor(dark_bg)
-        ax.set_facecolor(dark_bg)
-        
-        # Plot realized volatility with bright color
-        ax.plot(
-            df_t["date"],
-            df_t["realized_vol"],
-            label="Realized Volatility",
-            color="#4da6ff",  # Bright blue
-            linewidth=2,
-        )
+        ax.plot(df_t["date"], df_t["realized_vol"], label="Realized Volatility", linewidth=2)
 
-        # Collect horizons we actually have predictions for
-        present_horizons = [
-            h
-            for h in sorted(set(getattr(self, "horizons", [])))
-            if f"pred_vol_{h}" in preds.columns
-        ]
-
-        # Forecast line colors (bright, visible on dark bg)
-        forecast_colors = {1: "#ffcc00", 5: "#ff6666", 10: "#cc99ff"}
-        default_colors = ["#00ff88", "#ff9933", "#66ccff"]
-
-        # Plot all horizons with distinct colors
-        for i, h in enumerate(present_horizons):
+        for h in sorted(set(self.horizons)):
             col = f"pred_vol_{h}"
-            y = preds[col].values[0]
-            color = forecast_colors.get(h, default_colors[i % len(default_colors)])
-            ax.axhline(
-                y, color=color, linestyle="--", alpha=0.9, linewidth=2, label=f"Pred {h}d"
-            )
+            if col in preds.columns:
+                y = float(preds[col].iloc[0])
+                ax.axhline(y, linestyle="--", alpha=0.9, linewidth=2, label=f"Pred {h}d")
 
-        if show_vix and vix_df is not None:
-            vix_df = vix_df.copy()
-            vix_df["date"] = pd.to_datetime(vix_df["date"], errors="coerce")
-            ax.plot(
-                vix_df["date"],
-                vix_df["close"],
-                color="#ff4444",
-                alpha=0.6,
-                label="VIX Index",
-            )
+        if show_vix and vix_df is not None and not vix_df.empty:
+            vix_copy = vix_df.copy()
+            vix_copy["date"] = pd.to_datetime(vix_copy["date"], errors="coerce")
+            ax.plot(vix_copy["date"], vix_copy["close"], alpha=0.6, label="VIX Index")
 
-        # Styling for dark mode
-        ax.set_title(f"{ticker} — Volatility Term Structure", color="white", fontsize=12)
-        ax.set_xlabel("Date", color="white")
-        ax.set_ylabel("Volatility", color="white")
-        
-        # Axis tick colors
-        ax.tick_params(axis="x", colors="white")
-        ax.tick_params(axis="y", colors="white")
-        
-        # Spine styling
-        ax.spines["bottom"].set_color("#444")
-        ax.spines["left"].set_color("#444")
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-
-        # Deduplicate legend entries (defensive)
-        handles, labels = ax.get_legend_handles_labels()
-        by_label = dict(zip(labels, handles))
-        ax.legend(
-            by_label.values(), 
-            by_label.keys(), 
-            facecolor="#2d2f3a", 
-            labelcolor="white",
-            framealpha=1,
-        )
-
-        plt.tight_layout()
+        ax.set_title(f"{ticker} — Volatility Term Structure")
+        ax.set_xlabel("Date")
+        ax.set_ylabel("Volatility")
+        ax.legend()
+        fig.tight_layout()
 
         if show:
             plt.show()
-            plt.close(fig)  # avoid a second capture by caller
+            plt.close(fig)
             return None
-
         return fig

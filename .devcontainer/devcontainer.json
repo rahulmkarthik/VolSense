@@ -1,7 +1,9 @@
 {
-  "name": "Python 3",
-  // Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
+  "name": "VolSense (Python 3.11 + uv)",
   "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin:/root/.local/bin"
+  },
   "customizations": {
     "codespaces": {
       "openFiles": [
@@ -10,16 +12,19 @@
       ]
     },
     "vscode": {
-      "settings": {},
+      "settings": {
+        "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"
+      },
       "extensions": [
         "ms-python.python",
-        "ms-python.vscode-pylance"
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff"
       ]
     }
   },
-  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f requirements.txt ] && pip3 install --user -r requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
+  "updateContentCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH=\"$HOME/.local/bin:$PATH\" && uv sync --dev && echo '✅ uv environment synced'",
   "postAttachCommand": {
-    "server": "streamlit run volsense_inference/dashboard.py --server.enableCORS false --server.enableXsrfProtection false"
+    "server": "${containerWorkspaceFolder}/.venv/bin/streamlit run volsense_inference/dashboard.py --server.enableCORS false --server.enableXsrfProtection false"
   },
   "portsAttributes": {
     "8501": {

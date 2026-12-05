@@ -1,6 +1,10 @@
 # VolSense Streamlit Dashboard - Minimal Dependencies
+# Canonical source of truth: pyproject.toml (synced with uv.lock)
 # Use this file for Streamlit Cloud deployment:
 #   Settings > Requirements file path: requirements-streamlit.txt
+# Note: `uv export --no-dev --no-hashes --no-emit-project` includes Linux CUDA
+# wheels for torch, so keep this curated minimal manifest for CPU-only Streamlit
+# Community Cloud deployments (or export against the PyTorch CPU index).
 
 # Core scientific stack
 numpy>=1.24
@@ -18,7 +22,7 @@ torch>=2.2
 matplotlib>=3.8
 seaborn>=0.13
 plotly>=5.18
-streamlit>=1.33
+streamlit>=1.45
 
 # Data fetching & caching
 yfinance>=0.2.40

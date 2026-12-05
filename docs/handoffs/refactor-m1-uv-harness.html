@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VolSense Handoff — Milestone 1: uv Migration, Repo Hygiene &amp; Test Harness</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162032;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --code-bg: #0b1220;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 2.5rem 1.5rem 4rem;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .badge.ok {
+      background: rgba(74, 222, 128, 0.14);
+      color: var(--green);
+      border-color: rgba(74, 222, 128, 0.35);
+    }
+    .badge.warn {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    h1 {
+      margin: 0.25rem 0 0.5rem;
+      font-size: 1.9rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      margin: 0;
+      font-size: 1rem;
+    }
+    h2 {
+      margin-top: 2.25rem;
+      margin-bottom: 0.75rem;
+      font-size: 1.3rem;
+      color: #f8fafc;
+      border-left: 3px solid var(--accent);
+      padding-left: 0.75rem;
+    }
+    h3 {
+      margin-top: 1.35rem;
+      margin-bottom: 0.45rem;
+      font-size: 1.05rem;
+      color: #cbd5e1;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1.1rem;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.85rem;
+      margin: 1rem 0 1.4rem;
+    }
+    .kpi {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+    }
+    .kpi .label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .kpi .value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      margin-top: 0.2rem;
+      color: var(--green);
+    }
+    .kpi .value.info { color: var(--accent); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin: 0.75rem 0;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.87em;
+      background: var(--code-bg);
+      padding: 0.12rem 0.35rem;
+      border-radius: 4px;
+      color: #bae6fd;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+      line-height: 1.5;
+      color: #e2e8f0;
+    }
+    pre code {
+      background: none;
+      padding: 0;
+      color: inherit;
+    }
+    ul {
+      padding-left: 1.25rem;
+      margin: 0.5rem 0;
+    }
+    li { margin-bottom: 0.4rem; }
+    .callout {
+      border-left: 3px solid var(--amber);
+      background: rgba(251, 191, 36, 0.08);
+      padding: 0.85rem 1.1rem;
+      border-radius: 0 8px 8px 0;
+      margin: 1rem 0;
+      font-size: 0.94rem;
+    }
+    .cmd-box {
+      background: #06101f;
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      padding: 1rem 1.15rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92rem;
+      color: #7dd3fc;
+      overflow-x: auto;
+    }
+    footer {
+      margin-top: 3rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge-row">
+        <span class="badge">Milestone 1</span>
+        <span class="badge">Branch: refactor/v2-architecture</span>
+        <span class="badge ok">36/36 pytest Passed</span>
+        <span class="badge ok">ruff check tests/: 0 Errors</span>
+        <span class="badge warn">Zero Model / UI Source Edits</span>
+      </div>
+      <h1>VolSense Milestone 1: <code>uv</code> Migration, Repo Hygiene &amp; Offline Test Harness</h1>
+      <p class="subtitle">Reproducible Python 3.11+ environment, fixed CLI entrypoints, cleaned git history artifacts, and deterministic offline test/lint infrastructure.</p>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Python Runtime</div>
+        <div class="value info">3.11.18</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Locked Packages</div>
+        <div class="value info">205 (78 installed)</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Test Suite</div>
+        <div class="value">36 / 36 Pass</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Tests Lint (ruff)</div>
+        <div class="value">0 Errors</div>
+      </div>
+    </div>
+
+    <h2>1. Plain-English Summary</h2>
+    <div class="card">
+      <p>
+        Before fixing data leakage, training bugs, or the Streamlit dashboard in Milestones 2–5, VolSense needed a reproducible, fast, and clean engineering foundation. Previously, dependencies were split across three drifting files (<code>pyproject.toml</code>, <code>requirements.txt</code>, and <code>requirements-streamlit.txt</code>), there was no lockfile, the <code>volsense-forecast</code> CLI crashed because its entrypoint pointed to a nonexistent module, gigabyte-scale vision/audio PyTorch extras (<code>torchvision</code>/<code>torchaudio</code>) were installed needlessly, and there were zero automated tests.
+      </p>
+      <p>
+        This milestone migrates VolSense to <strong><code>uv</code></strong> with a locked Python 3.11 environment (<code>.python-version</code> + <code>uv.lock</code>), fixes the broken CLI entrypoint, strips tracked build binaries (<code>dist/</code>) and four orphaned submodule gitlinks (<code>src/*</code>), and establishes a strictly offline, deterministic <strong><code>pytest</code> + <code>ruff</code></strong> test harness—all without modifying a single line of existing model or UI source code under <code>volsense_core/</code> or <code>volsense_inference/</code>.
+      </p>
+    </div>
+
+    <h2>2. Changes &amp; Verification Evidence</h2>
+
+    <h3>2.1 File-by-File Changes</h3>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>File</th>
+            <th>Action</th>
+            <th>Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>pyproject.toml</code></td>
+            <td>Modified</td>
+            <td>Consolidated core deps (dropped <code>torchvision</code>/<code>torchaudio</code>, added <code>pyarrow&gt;=14.0</code>, updated <code>streamlit&gt;=1.45</code>), added PEP 735 <code>[dependency-groups] dev</code> (<code>pytest</code>, <code>pytest-cov</code>, <code>ruff</code>), fixed <code>volsense-forecast = "volsense_inference.cli.forecast:main"</code>, migrated to SPDX <code>license = "MIT"</code>, explicitly set <code>namespaces = true</code>, and configured <code>[tool.ruff]</code> &amp; <code>[tool.pytest.ini_options]</code>.</td>
+          </tr>
+          <tr>
+            <td><code>.python-version</code> &amp; <code>uv.lock</code></td>
+            <td>Created</td>
+            <td>Pinned Python 3.11 and locked exact resolved versions across 205 packages (78 installed in <code>.venv</code>).</td>
+          </tr>
+          <tr>
+            <td><code>requirements-streamlit.txt</code></td>
+            <td>Modified</td>
+            <td>Synced minimal CPU-safe dependencies with <code>pyproject.toml</code> for Streamlit Cloud deployment and documented why raw <code>uv export</code> pulls Linux CUDA wheels.</td>
+          </tr>
+          <tr>
+            <td><code>requirements.txt</code></td>
+            <td>Removed</td>
+            <td>Eliminated redundant drifting third manifest (notebook/docs/explain extras now live cleanly in <code>pyproject.toml</code>).</td>
+          </tr>
+          <tr>
+            <td><code>dist/*</code> &amp; <code>src/*</code></td>
+            <td>Removed from git</td>
+            <td>Deleted tracked build artifacts (<code>volsense-1.0.2.whl</code>, <code>.tar.gz</code>) and 4 broken submodule gitlinks (<code>src/paltas</code>, <code>src/paltax</code>, <code>src/slsim</code>, <code>src/volsense</code>).</td>
+          </tr>
+          <tr>
+            <td><code>MANIFEST.in</code></td>
+            <td>Modified</td>
+            <td>Removed nonexistent <code>LICENSE</code> include, added <code>*.pth</code> under <code>models/</code> so modern PyTorch weights are included in sdists, and excluded <code>__pycache__</code>/<code>*.py[cod]</code>.</td>
+          </tr>
+          <tr>
+            <td><code>.gitignore</code> &amp; <code>.devcontainer/devcontainer.json</code></td>
+            <td>Modified</td>
+            <td>Fixed broken newline on <code>.ipynb_checkpoints/</code>, added <code>dist/</code>, <code>build/</code>, <code>.env*</code>, <code>.DS_Store</code>, pytest/ruff caches; aligned devcontainer with <code>uv sync --dev</code>, persistent <code>remoteEnv.PATH</code>, and venv Streamlit startup.</td>
+          </tr>
+          <tr>
+            <td><code>tests/conftest.py</code></td>
+            <td>Created</td>
+            <td>Deterministic GARCH(1,1)-driven multi-ticker OHLCV &amp; macro fixtures (<code>AAPL</code>, <code>MSFT</code>, <code>NVDA</code>, 120 business days), collection-time + per-test cache directory isolation (patching import-time globals), and an autouse network blocker for <code>requests</code> and <code>yfinance</code>.</td>
+          </tr>
+          <tr>
+            <td><code>tests/test_smoke.py</code></td>
+            <td>Created</td>
+            <td>36 offline tests covering imports across 26 core/inference modules, distribution metadata &amp; console script entrypoints, CLI <code>--help</code> subprocesses, cache/network guards, fixture schema &amp; determinism, and full unit coverage of <code>volsense_core/evaluation/metrics.py</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 Verification Gate Outputs</h3>
+    <div class="card">
+      <pre><code>$ uv sync --dev
+Resolved 205 packages in 18ms
+   Building volsense @ file:///Users/rahul/dev/VolSense
+      Built volsense @ file:///Users/rahul/dev/VolSense
+Installed 1 package in 1ms
+
+$ uv lock --check
+Resolved 205 packages in 1ms
+
+$ uv run ruff check tests/
+All checks passed!
+
+$ uv run pytest -v
+platform darwin -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+collected 36 items
+tests/test_smoke.py .................................... [100%]
+36 passed in 11.84s</code></pre>
+
+      <p><strong>Resolved Key Stack Versions:</strong> <code>torch==2.15.0</code>, <code>numpy==2.4.6</code>, <code>pandas==3.1.2</code>, <code>scipy==1.17.1</code>, <code>arch==9.0.0</code>, <code>statsmodels==0.15.0</code>, <code>scikit-learn==1.9.1</code>, <code>pyarrow==26.0.1</code>, <code>streamlit==1.68.0</code> (verified <code>width="stretch"</code> supported on <code>button</code>, <code>dataframe</code>, <code>pyplot</code>, and <code>plotly_chart</code>), <code>pytest==9.2.0</code>, <code>ruff==0.17.6</code>.</p>
+
+      <p><strong>Legacy Package Ruff Baseline (Read-Only Report):</strong> <code>uv run ruff check volsense_core volsense_inference --statistics</code> reported <strong>420</strong> pre-existing issues (316 auto-fixable), dominated by <code>W293</code> (209), <code>E501</code> (55), <code>UP006</code> (35), <code>W291</code> (30), <code>UP045</code> (22), <code>I001</code> (20), and 1 <code>F821</code> undefined name (bare <code>display()</code> in <code>evaluation.py</code>)—scheduled for cleanup across Milestones 2–5.</p>
+    </div>
+
+    <h3>2.3 Two-Level Review Summary</h3>
+    <div class="card">
+      <ul>
+        <li><strong>Pass 1 (Correctness &amp; Edge Cases):</strong> Confirmed zero files modified under <code>volsense_core/</code> or <code>volsense_inference/</code>; replaced brittle <code>from tests.conftest</code> import with idiomatic pytest factory fixtures (<code>ohlcv_builder</code>, <code>macro_builder</code>); verified <code>entry_points.txt</code>, <code>requires.txt</code>, and <code>SOURCES.txt</code> discover all 4 implicit namespace subpackages and <code>models/*.pth</code> checkpoints.</li>
+        <li><strong>Pass 2 (Fresh-Context Adversarial / Architecture Review):</strong> Caught and resolved two High-severity hazards before commit:
+          <ol>
+            <li><em>Import-time cache path binding:</em> Added <code>pytest_configure</code>/<code>pytest_unconfigure</code> hooks plus per-test <code>monkeypatch.setattr</code> on loaded module globals (<code>_DAILY_CACHE_DIR</code>, <code>DATA_CACHE</code>, <code>ROOT_DIR</code>, <code>LOG_DIR</code>) so neither test collection nor cross-test imports can leak into <code>./.volsense_cache</code>.</li>
+            <li><em>Devcontainer subshell PATH loss:</em> Added <code>remoteEnv.PATH</code> and pointed <code>postAttachCommand</code> directly to <code>.venv/bin/streamlit</code>.</li>
+          </ol>
+          Also added an autouse offline network-blocking guard (<code>block_network_calls</code>), eliminated setuptools 84 SPDX license deprecation warnings, switched CLI discovery to cross-platform <code>shutil.which</code>, and parsed package requirements with <code>packaging.requirements.Requirement</code>.
+        </li>
+      </ul>
+      <div class="callout">
+        <strong>Forward-Looking Compatibility Note for Milestones 2–4:</strong> Under the freshly locked stack (<code>pandas 3.1.2</code>, <code>scikit-learn 1.9.1</code>), <code>v507</code> and <code>volnetx</code> load cleanly (with a benign sklearn unpickle version warning 1.7.2 &rarr; 1.9.1 on legacy pickled scalers), while pre-existing <code>v109</code> exhibits a shape mismatch (<code>[3, 160]</code> vs <code>[1, 160]</code>) to address when modernizing <code>model_loader.py</code> in Milestone 4.
+      </div>
+    </div>
+
+    <h2>3. Concept Reference Guide</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Concept</th>
+            <th>Why It Matters Here</th>
+            <th>Key Terms / References</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>PEP 735 Dependency Groups &amp; <code>uv.lock</code></strong></td>
+            <td>Separates developer tools (<code>pytest</code>, <code>ruff</code>) from published package extras while locking exact transitive hashes across platforms so every run reproduces identically.</td>
+            <td>PEP 735 (<code>[dependency-groups]</code>), <code>uv sync --dev</code>, <code>uv lock --check</code></td>
+          </tr>
+          <tr>
+            <td><strong>PEP 420 Implicit Namespace Packages</strong></td>
+            <td>Subdirectories like <code>volsense_core/cli/</code> and <code>volsense_inference/cli/</code> lack <code>__init__.py</code>. Setting <code>namespaces = true</code> in <code>[tool.setuptools.packages.find]</code> ensures wheels and editable installs include them cleanly.</td>
+            <td>PEP 420, <code>setuptools.build_meta</code>, <code>SOURCES.txt</code></td>
+          </tr>
+          <tr>
+            <td><strong>Pytest Hooks vs. Function Fixtures</strong></td>
+            <td>Function-scoped fixtures execute <em>after</em> test modules are imported. When legacy modules create directories or bind globals at import time, <code>pytest_configure</code> must run first and fixtures must patch <code>sys.modules</code> attributes directly.</td>
+            <td><code>pytest_configure</code>, <code>monkeypatch.setattr</code>, autouse fixtures</td>
+          </tr>
+          <tr>
+            <td><strong>GARCH(1,1) Synthetic Volatility Clustering</strong></td>
+            <td>Financial returns exhibit clustered volatility rather than constant-variance Gaussian noise. Simulating <code>&sigma;&sup2;<sub>t</sub> = &omega; + &alpha;r&sup2;<sub>t-1</sub> + &beta;&sigma;&sup2;<sub>t-1</sub></code> produces realistic test fixtures for rolling vol, skew, and forecasting pipelines.</td>
+            <td>Bollerslev (1986) GARCH(1,1), stationarity condition <code>&alpha; + &beta; &lt; 1</code></td>
+          </tr>
+          <tr>
+            <td><strong>Gitlinks (Mode <code>160000</code>)</strong></td>
+            <td>Orphaned submodule pointers stored in the git index without a matching <code>.gitmodules</code> entry cause broken checkouts and confusing <code>git status</code> noise; removing them restores a clean repository tree.</td>
+            <td><code>git ls-files -s</code>, mode <code>160000</code>, <code>git rm</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Manual Test Command</h2>
+    <p>Run this single command from the repository root to sync the environment, execute all 36 offline tests, lint <code>tests/</code>, and verify both CLI entrypoints:</p>
+    <div class="cmd-box">uv sync --dev &amp;&amp; uv run pytest -v &amp;&amp; uv run ruff check tests/ &amp;&amp; uv run volsense-train --help &amp;&amp; uv run volsense-forecast --help</div>
+
+    <footer>
+      Generated for VolSense Milestone 1 (<code>refactor/v2-architecture</code>). Zero model or UI source files were altered in this milestone.
+    </footer>
+  </div>
+</body>
+</html>

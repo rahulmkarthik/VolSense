@@ -1,27 +1,40 @@
-# Virtual environment
+# Virtual environments
 venv/
 .venv/
 
-# Python cache
+# Secrets & local environment files
+.env
+.env.*
+
+# OS artifacts
+.DS_Store
+
+# Python caches & bytecode
 __pycache__/
 *.py[cod]
+*.class
+
+# Build & packaging artifacts
+build/
+dist/
+*.egg-info/
+
+# Test, lint & coverage caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # Model checkpoints (keep models/ folder, ignore scratch)
 checkpoints/
 # NOTE: Do NOT ignore models/*.pkl or models/*.pth - these are needed for deployment
 
-# Cache
+# Runtime caches & logs
 logs/
 .volsense_cache/
 
 # Jupyter checkpoints
-.ipynb_checkpoints/# Ignore CSVs generated under data
+.ipynb_checkpoints/
+
+# Ignore generated CSVs under data
 data/**/*.csv
-# Python bytecode
-__pycache__/
-*.py[cod]
-*..class
-# Ignore any egg-info dirs anywhere
-*.egg-info/
-# Python packaging artifacts
-volsense.egg-info/

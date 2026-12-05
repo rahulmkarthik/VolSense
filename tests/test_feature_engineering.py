@@ -297,3 +297,78 @@ def test_add_earnings_heat_mixed_units_decay_cutoff_and_nat(
     assert by_date.loc[pd.Timestamp("2024-03-11")] == pytest.approx(0.0)
     # NaT row handled safely without crashing
     assert heated.loc[heated["date"].isna(), "event_earnings_heat"].iloc[0] == pytest.approx(0.0)
+
+
+def test_add_earnings_heat_mixed_ticker_dtypes_and_preexisting_cols() -> None:
+    """add_earnings_heat handles object vs StringDtype tickers and capitalized earnings columns."""
+    left = pd.DataFrame(
+        {
+            "date": pd.bdate_range("2024-03-04", periods=5),
+            "ticker": pd.Series(["AAPL"] * 5, dtype="object"),
+            "next_earnings_date": "preexisting",
+        }
+    )
+    earnings_cap = pd.DataFrame(
+        {
+            "Ticker": pd.Series(["AAPL"], dtype="string"),
+            "Date": [pd.Timestamp("2024-03-06")],
+        }
+    )
+    out = fe.add_earnings_heat(left, earnings_cap)
+    assert len(out) == 5
+    assert (out["next_earnings_date"] == "preexisting").all()
+    assert out.loc[out["date"] == pd.Timestamp("2024-03-06"), "event_earnings_heat"].iloc[
+        0
+    ] == pytest.approx(1.0)
+
+
+def test_attach_macro_deduplicates_dates_and_ignores_nat_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """attach_macro_features never multiplies rows on duplicate macro dates or NaT index entries."""
+    df = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.NaT],
+            "ticker": ["AAPL", "AAPL", "AAPL"],
+            "return": [0.01, -0.01, 0.0],
+            "realized_vol": [0.2, 0.2, 0.2],
+        }
+    )
+    macro_with_dups = pd.DataFrame(
+        {"macro_VIX": [15.0, 18.0, 20.0, 99.0]},
+        index=pd.DatetimeIndex(["2024-01-02", "2024-01-02", "2024-01-03", pd.NaT]),
+    )
+    monkeypatch.setattr(fe, "fetch_macro_series", lambda start, end: macro_with_dups)
+
+    merged = fe.attach_macro_features(df)
+    assert len(merged) == 3
+    # Duplicate 2024-01-02 keeps last (18.0), and NaT macro entry does not join onto NaT row
+    assert merged.loc[merged["date"] == pd.Timestamp("2024-01-02"), "macro_VIX"].iloc[
+        0
+    ] == pytest.approx(18.0)
+    assert merged.loc[merged["date"].isna(), "macro_VIX"].iloc[0] == pytest.approx(20.0)
+
+
+def test_to_naive_ns_handles_mixed_dst_offsets_and_build_features_all_nat_earnings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_to_naive_ns coerces mixed-offset DST strings; build_features skips all-NaT earnings."""
+    mixed_tz = pd.Series(["2024-01-02 00:00:00-05:00", "2024-07-02 00:00:00-04:00"])
+    coerced = fe._to_naive_ns(mixed_tz)
+    assert coerced.dtype == np.dtype("datetime64[ns]")
+    assert coerced.notna().all()
+
+    def _fail_earnings(*_args, **_kwargs):
+        raise AssertionError("fetch_earnings_dates should not be called when all dates are NaT")
+
+    monkeypatch.setattr(fe, "fetch_earnings_dates", _fail_earnings)
+    all_nat = pd.DataFrame(
+        {
+            "date": [pd.NaT, pd.NaT],
+            "ticker": ["AAPL", "AAPL"],
+            "return": [0.01, -0.01],
+            "realized_vol": [0.2, 0.2],
+        }
+    )
+    out = fe.build_features(all_nat, include_earnings=True, include_macro=False)
+    assert (out["event_earnings_heat"] == 0.0).all()

@@ -322,3 +322,89 @@ def test_make_rolling_windows_and_validation() -> None:
 
     with pytest.raises(ValueError, match="date"):
         data_utils.make_rolling_windows(pd.DataFrame({"x": [1, 2, 3]}))
+
+
+def test_fetch_macro_series_heterogeneous_calendars_preserve_monday_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fetch_macro_series computes per-proxy pct_change before union alignment (no Monday NaNs)."""
+    seven_day = pd.date_range("2024-01-02", periods=14, freq="D")
+    five_day = pd.bdate_range("2024-01-02", periods=10)
+
+    def fake_download(symbol: str, **_kwargs) -> pd.DataFrame:
+        if symbol == "CL=F":
+            # Simulate Oil failing so 7-day BTC is first to succeed
+            return pd.DataFrame()
+        if symbol == "BTC-USD":
+            return pd.DataFrame(
+                {"Adj Close": np.linspace(40_000.0, 46_000.0, len(seven_day))},
+                index=seven_day,
+            )
+        bases = {
+            "HYG": 75.0,
+            "IEF": 95.0,
+            "DX-Y.NYB": 102.0,
+            "^VIX": 16.0,
+            "^TNX": 4.2,
+            "^IRX": 5.1,
+        }
+        if symbol in bases:
+            base = bases[symbol]
+            return pd.DataFrame(
+                {"Adj Close": np.linspace(base, base * 1.05, len(five_day))},
+                index=five_day,
+            )
+        return pd.DataFrame()
+
+    monkeypatch.setattr(fetch.yf, "download", fake_download)
+    macros = fetch.fetch_macro_series("2024-01-02", "2024-01-16")
+
+    # Mondays (2024-01-08, 2024-01-15) must have valid non-NaN returns for HYG/IEF spread & USD!
+    for monday in (pd.Timestamp("2024-01-08"), pd.Timestamp("2024-01-15")):
+        assert monday in macros.index
+        assert np.isfinite(macros.loc[monday, "macro_CreditSpread"])
+        assert np.isfinite(macros.loc[monday, "macro_USD"])
+    assert "macro_BTC" in macros.columns
+    assert "macro_Curve" in macros.columns
+
+
+def test_fetch_ohlcv_batch_single_level_falls_back_and_supports_field_ticker_multiindex(
+    ohlcv_builder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Batch mode falls back on non-MultiIndex frames and supports (Field, Ticker) MultiIndex."""
+    synth = ohlcv_builder(tickers=("AAPL", "MSFT"), periods=25, start="2024-01-02", seed=7)
+
+    # 1) Non-MultiIndex batch response must fall back to per-ticker download, never clone onto all
+    per_ticker_calls: list[str] = []
+
+    rename_cols = {
+        "open": "Open",
+        "high": "High",
+        "low": "Low",
+        "close": "Close",
+        "adj_close": "Adj Close",
+        "volume": "Volume",
+    }
+
+    def single_level_batch_then_per_ticker(tickers, **_kwargs):
+        if isinstance(tickers, list):
+            return synth["AAPL"].set_index("date").rename(columns=rename_cols)
+        per_ticker_calls.append(tickers)
+        return synth[tickers].set_index("date").rename(columns=rename_cols)
+
+    monkeypatch.setattr(fetch.yf, "download", single_level_batch_then_per_ticker)
+    out = fetch.fetch_ohlcv(["AAPL", "MSFT"], start="2024-01-02", end="2024-02-15")
+    assert per_ticker_calls == ["AAPL", "MSFT"]
+    assert not np.allclose(out["AAPL"]["close"].to_numpy(), out["MSFT"]["close"].to_numpy())
+
+    # 2) (Field, Ticker) MultiIndex orientation (swapped levels) works in batch mode
+    batch_tf = _to_yfinance_batch_frame(synth)
+    batch_ft = batch_tf.swaplevel(0, 1, axis=1)
+    monkeypatch.setattr(fetch.yf, "download", lambda *_a, **_kw: batch_ft)
+    out_ft = fetch.fetch_ohlcv(
+        ["AAPL", "MSFT"], start="2024-01-02", end="2024-02-15", use_daily_cache=False
+    )
+    assert set(out_ft.keys()) == {"AAPL", "MSFT"}
+    assert len(out_ft["AAPL"]) == 25
+    assert len(out_ft["MSFT"]) == 25

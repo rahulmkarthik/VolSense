@@ -82,7 +82,11 @@ def _ensure_sorted_by_ticker_date(df: pd.DataFrame) -> pd.DataFrame:
 
 def _to_naive_ns(series: pd.Series) -> pd.Series:
     """Coerce a date-like Series to timezone-naive datetime64[ns]."""
-    dt = pd.to_datetime(series, errors="coerce")
+    try:
+        dt = pd.to_datetime(series, errors="coerce")
+    except ValueError:
+        # Mixed UTC-offset strings (e.g., across DST transitions) require utc=True in pandas 3.x.
+        dt = pd.to_datetime(series, errors="coerce", utc=True)
     if isinstance(dt.dtype, pd.DatetimeTZDtype):
         dt = dt.dt.tz_localize(None)
     return dt.dt.as_unit("ns")
@@ -288,9 +292,14 @@ def attach_macro_features(df: pd.DataFrame) -> pd.DataFrame:
     if macros is None or macros.empty:
         return df
 
-    # 2. Drop pre-existing overlapping macro columns to avoid _x/_y suffixes
+    # 2. Align macro index to unique, non-null tz-naive nanosecond timestamps
     macros = macros.copy()
-    macros.index = _to_naive_ns(pd.Series(macros.index)).to_numpy()
+    macros.index = pd.DatetimeIndex(_to_naive_ns(pd.Series(macros.index)))
+    macros = macros.loc[macros.index.notna()]
+    macros = macros[~macros.index.duplicated(keep="last")]
+    if macros.empty:
+        return df
+
     overlapping = [c for c in macros.columns if c in df.columns]
     if overlapping:
         df = df.drop(columns=overlapping)
@@ -317,33 +326,48 @@ def add_earnings_heat(df: pd.DataFrame, earnings_df: pd.DataFrame | None) -> pd.
     """Add ``event_earnings_heat`` inversely proportional to days until next earnings."""
     df = df.copy()
     df["date"] = _to_naive_ns(df["date"])
+    if "ticker" not in df.columns:
+        df["ticker"] = "UNK"
 
     if earnings_df is None or earnings_df.empty or df.empty:
         df["event_earnings_heat"] = 0.0
         return df
 
-    # 1. Prepare earnings dates with aligned datetime64[ns] units
-    earnings_clean = earnings_df[["ticker", "date"]].copy()
+    # 1. Normalize earnings columns and align join key dtypes (datetime64[ns] & string)
+    earnings_clean = earnings_df.rename(columns={"Date": "date", "Ticker": "ticker"})
+    if not {"ticker", "date"}.issubset(earnings_clean.columns):
+        df["event_earnings_heat"] = 0.0
+        return df
+    earnings_clean = earnings_clean[["ticker", "date"]].copy()
     earnings_clean["date"] = _to_naive_ns(earnings_clean["date"])
     earnings_clean = earnings_clean.dropna(subset=["date", "ticker"])
     if earnings_clean.empty:
         df["event_earnings_heat"] = 0.0
         return df
 
+    earnings_clean["ticker"] = earnings_clean["ticker"].astype("string")
     earnings_clean = earnings_clean.sort_values("date").drop_duplicates()
-    earnings_clean["next_earnings_date"] = earnings_clean["date"]
+    next_col = "_volsense_next_earnings_date"
+    days_col = "_volsense_days_until"
+    earnings_clean[next_col] = earnings_clean["date"]
 
     # 2. Separate NaT rows (merge_asof requires non-null join keys)
     valid_mask = df["date"].notna()
-    valid_df = df.loc[valid_mask].sort_values("date")
+    valid_df = df.loc[valid_mask].copy()
     invalid_df = df.loc[~valid_mask].copy()
     if not invalid_df.empty:
         invalid_df["event_earnings_heat"] = 0.0
 
+    if valid_df.empty:
+        return invalid_df.sort_values(["ticker", "date"]).reset_index(drop=True)
+
+    valid_df["ticker"] = valid_df["ticker"].astype("string")
+    valid_df = valid_df.sort_values("date")
+
     # 3. Forward as-of join per ticker
     merged = pd.merge_asof(
         valid_df,
-        earnings_clean[["ticker", "next_earnings_date", "date"]],
+        earnings_clean[["ticker", next_col, "date"]],
         by="ticker",
         on="date",
         direction="forward",
@@ -351,13 +375,14 @@ def add_earnings_heat(df: pd.DataFrame, earnings_df: pd.DataFrame | None) -> pd.
     )
 
     # 4. Calculate inverse-day heat (capped at 60-day lookahead window)
-    merged["days_until"] = (merged["next_earnings_date"] - merged["date"]).dt.days
-    merged["days_until"] = merged["days_until"].fillna(999)
-    merged["event_earnings_heat"] = 1.0 / (merged["days_until"] + 1.0)
-    merged.loc[merged["days_until"] > 60, "event_earnings_heat"] = 0.0
-    merged = merged.drop(columns=["next_earnings_date", "days_until"])
+    merged[days_col] = (merged[next_col] - merged["date"]).dt.days
+    merged[days_col] = merged[days_col].fillna(999)
+    merged["event_earnings_heat"] = 1.0 / (merged[days_col] + 1.0)
+    merged.loc[merged[days_col] > 60, "event_earnings_heat"] = 0.0
+    merged = merged.drop(columns=[next_col, days_col])
 
     if not invalid_df.empty:
+        invalid_df["ticker"] = invalid_df["ticker"].astype("string")
         merged = pd.concat([merged, invalid_df], ignore_index=True)
 
     return merged.sort_values(["ticker", "date"]).reset_index(drop=True)
@@ -403,12 +428,15 @@ def build_features(
         if "ticker" not in df.columns or "date" not in df.columns:
             raise ValueError("Input dataframe must contain 'ticker' and 'date' columns")
 
-        tickers = df["ticker"].unique().tolist()
-        start_date = str(df["date"].min().date())
-        end_date = str((df["date"].max() + pd.Timedelta(days=90)).date())
+        if df.empty or df["date"].isna().all():
+            df["event_earnings_heat"] = 0.0
+        else:
+            tickers = df["ticker"].unique().tolist()
+            start_date = str(df["date"].min().date())
+            end_date = str((df["date"].max() + pd.Timedelta(days=90)).date())
 
-        earnings_df = fetch_earnings_dates(tickers, start_date, end_date)
-        df = add_earnings_heat(df, earnings_df)
+            earnings_df = fetch_earnings_dates(tickers, start_date, end_date)
+            df = add_earnings_heat(df, earnings_df)
 
         requested.extend(["event_earnings_heat", "ticker_type"])
 

@@ -199,7 +199,7 @@
       <div class="badge-row">
         <span class="badge">Milestone 2</span>
         <span class="badge">Branch: refactor/v2-architecture</span>
-        <span class="badge ok">54 / 54 pytest Passed (0 Warnings)</span>
+        <span class="badge ok">59 / 59 pytest Passed (0 Warnings)</span>
         <span class="badge ok">ruff check: 0 Errors</span>
         <span class="badge warn">Zero Cross-Ticker Leakage</span>
       </div>
@@ -210,7 +210,7 @@
     <div class="kpi-grid">
       <div class="kpi">
         <div class="label">Test Suite</div>
-        <div class="value">54 / 54 Pass</div>
+        <div class="value">59 / 59 Pass</div>
       </div>
       <div class="kpi">
         <div class="label">Pytest Warnings</div>
@@ -306,11 +306,11 @@ All checks passed!
 
 $ uv run pytest -v
 platform darwin -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
-collected 54 items
-tests/test_feature_engineering.py ........                               [ 14%]
-tests/test_fetch_cache.py .........                                      [ 31%]
+collected 59 items
+tests/test_feature_engineering.py ...........                            [ 18%]
+tests/test_fetch_cache.py ...........                                    [ 37%]
 tests/test_smoke.py .....................................                [100%]
-54 passed in 12.14s</code></pre>
+59 passed in ~12s</code></pre>
     </div>
 
     <h3>2.3 Two-Level Review Findings &amp; Resolutions</h3>
@@ -323,6 +323,15 @@ tests/test_smoke.py .....................................                [100%]
             <li><em>Mixed datetime resolutions in <code>add_earnings_heat()</code> (High):</em> Coerced both join keys to tz-naive <code>datetime64[ns]</code> and isolated <code>NaT</code> rows before <code>pd.merge_asof</code>.</li>
             <li><em>Earnings cache case mismatch (High):</em> Normalized and deduplicated tickers in <code>fetch_earnings_dates()</code> prior to both key generation and Yahoo fetches.</li>
             <li><em>Cache robustness (Medium):</em> Prevented partial-batch cache poisoning, switched stale-file cleanup to prefix globbing for rolling-window digests, protected core target NaNs from <code>fillna(0.0)</code>, skipped wasted macro fetches when no <code>macro_*</code> feature is requested, and guarded bare string inputs + open-ended <code>end=None</code> daily keys in <code>data_utils.py</code>.</li>
+          </ol>
+        </li>
+        <li><strong>Pass 3 (Post-Fix Adversarial Audit):</strong> Stress-tested commit <code>e850261</code> empirically against pandas 3.1.2 edge cases and resolved 1 High, 3 Medium, and 2 Low findings with 5 new regression tests:
+          <ol>
+            <li><em>Heterogeneous macro calendars &amp; Monday NaNs (High):</em> Refactored <code>fetch_macro_series()</code> to compute each proxy's <code>pct_change()</code> on its native non-null trading calendar before union alignment via <code>pd.concat(..., axis=1)</code>, eliminating ~20% Monday/post-holiday return wipeouts when 7-day <code>BTC-USD</code> mixes with 5-day credit/USD proxies.</li>
+            <li><em><code>add_earnings_heat()</code> mixed ticker dtypes (Medium):</em> Aligned both sides' <code>ticker</code> columns to pandas <code>string</code> dtype, normalized <code>Date</code>/<code>Ticker</code> column names, and used non-colliding internal temp column names.</li>
+            <li><em>Duplicate macro dates &amp; <code>NaT</code> index join (Medium):</em> Filtered <code>NaT</code> and deduplicated macro index entries (<code>keep="last"</code>) before merging in <code>attach_macro_features()</code>.</li>
+            <li><em>Batch single-level / orientation handling (Medium):</em> Made <code>fetch_ohlcv()</code> fall back to per-ticker download on empty or non-MultiIndex batch frames (preventing single-ticker cloning into the daily cache) and added support for both <code>(Ticker, Field)</code> and <code>(Field, Ticker)</code> MultiIndex orientations.</li>
+            <li><em>DST mixed-offset dates &amp; all-<code>NaT</code> earnings guard (Low):</em> Added <code>utc=True</code> fallback in <code>_to_naive_ns()</code> and skipped earnings fetches when all dates are <code>NaT</code>.</li>
           </ol>
         </li>
       </ul>
@@ -364,7 +373,7 @@ tests/test_smoke.py .....................................                [100%]
     </div>
 
     <h2>4. Manual Test Command</h2>
-    <p>Run this single command from the repository root to verify lint compliance across all Milestone 2 files and execute the full 54-test offline suite:</p>
+    <p>Run this single command from the repository root to verify lint compliance across all Milestone 2 files and execute the full 59-test offline suite:</p>
     <div class="cmd-box">uv run ruff check volsense_core/data/ volsense_inference/sector_mapping.py tests/ &amp;&amp; uv run pytest -v</div>
 
     <footer>

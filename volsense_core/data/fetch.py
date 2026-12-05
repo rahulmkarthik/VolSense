@@ -163,16 +163,27 @@ def fetch_ohlcv(
                 group_by="ticker",
             )
 
+            if raw_df is None or raw_df.empty or not isinstance(raw_df.columns, pd.MultiIndex):
+                raise ValueError("Batch download did not return a non-empty MultiIndex DataFrame")
+
+            lvl0 = set(raw_df.columns.get_level_values(0))
+            lvl1 = set(raw_df.columns.get_level_values(1))
+            tickers_on_level0 = any(t in lvl0 for t in ticker_list)
+            tickers_on_level1 = not tickers_on_level0 and any(t in lvl1 for t in ticker_list)
+            if not tickers_on_level0 and not tickers_on_level1:
+                raise ValueError("Batch download MultiIndex contains none of the requested tickers")
+
             out_dict = {}
             for tkr in ticker_list:
                 try:
-                    if isinstance(raw_df.columns, pd.MultiIndex):
-                        if tkr in raw_df.columns.get_level_values(0):
-                            df_tkr = raw_df[tkr].copy()
-                        else:
+                    if tickers_on_level0:
+                        if tkr not in lvl0:
                             continue
+                        df_tkr = raw_df[tkr].copy()
                     else:
-                        df_tkr = raw_df.copy()
+                        if tkr not in lvl1:
+                            continue
+                        df_tkr = raw_df.xs(tkr, axis=1, level=1).copy()
 
                     if df_tkr.empty:
                         continue
@@ -320,7 +331,7 @@ def fetch_macro_series(
         "USD": "DX-Y.NYB",
     }
 
-    macro_data = pd.DataFrame()
+    raw_series: dict[str, pd.Series] = {}
     print(f"🌍 Fetching Macro Proxies: {list(proxies.keys())}...")
 
     for name, ticker in proxies.items():
@@ -333,38 +344,49 @@ def fetch_macro_series(
                 auto_adjust=False,
             )
             if not df.empty:
+                if isinstance(df.columns, pd.MultiIndex):
+                    df = df.copy()
+                    df.columns = [c[0] for c in df.columns]
                 col = "Adj Close" if "Adj Close" in df.columns else "Close"
                 series = df[col]
                 if isinstance(series, pd.DataFrame):
                     series = series.iloc[:, 0]
+                series = series.copy()
                 series.index = pd.to_datetime(series.index).tz_localize(None)
-                macro_data[f"raw_{name}"] = series
+                series = series[~series.index.duplicated(keep="last")].sort_index().dropna()
+                if not series.empty:
+                    raw_series[name] = series
         except Exception as exc:
             print(f"⚠️ Failed to fetch {name} ({ticker}): {exc}")
 
-    if not macro_data.empty:
-        if "raw_Oil" in macro_data:
-            macro_data["macro_Oil"] = macro_data["raw_Oil"].pct_change()
-        if "raw_BTC" in macro_data:
-            macro_data["macro_BTC"] = macro_data["raw_BTC"].pct_change()
-        if "raw_VIX" in macro_data:
-            macro_data["macro_VIX"] = macro_data["raw_VIX"]
-        if "raw_Rates10Y" in macro_data:
-            macro_data["macro_Rates"] = macro_data["raw_Rates10Y"]
+    if not raw_series:
+        return pd.DataFrame()
 
-        if "raw_Rates10Y" in macro_data and "raw_Rates2Y" in macro_data:
-            macro_data["macro_Curve"] = macro_data["raw_Rates10Y"] - macro_data["raw_Rates2Y"]
+    # Compute returns on each proxy's native trading calendar BEFORE aligning onto a union index
+    # so weekend/holiday NaNs from heterogeneous calendars (e.g., 7-day BTC) never turn Monday or
+    # post-holiday returns into NaN under pandas 3.x (where pct_change no longer pads).
+    feature_series: dict[str, pd.Series] = {}
+    if "Oil" in raw_series:
+        feature_series["macro_Oil"] = raw_series["Oil"].pct_change()
+    if "BTC" in raw_series:
+        feature_series["macro_BTC"] = raw_series["BTC"].pct_change()
+    if "VIX" in raw_series:
+        feature_series["macro_VIX"] = raw_series["VIX"]
+    if "Rates10Y" in raw_series:
+        feature_series["macro_Rates"] = raw_series["Rates10Y"]
+    if "Rates10Y" in raw_series and "Rates2Y" in raw_series:
+        feature_series["macro_Curve"] = raw_series["Rates10Y"] - raw_series["Rates2Y"]
+    if "CreditHY" in raw_series and "CreditGov" in raw_series:
+        hy_ret = raw_series["CreditHY"].pct_change()
+        gov_ret = raw_series["CreditGov"].pct_change()
+        feature_series["macro_CreditSpread"] = hy_ret - gov_ret
+    if "USD" in raw_series:
+        feature_series["macro_USD"] = raw_series["USD"].pct_change()
 
-        if "raw_CreditHY" in macro_data and "raw_CreditGov" in macro_data:
-            hy_ret = macro_data["raw_CreditHY"].pct_change()
-            gov_ret = macro_data["raw_CreditGov"].pct_change()
-            macro_data["macro_CreditSpread"] = hy_ret - gov_ret
+    if not feature_series:
+        return pd.DataFrame()
 
-        if "raw_USD" in macro_data:
-            macro_data["macro_USD"] = macro_data["raw_USD"].pct_change()
-
-    cols_to_keep = [c for c in macro_data.columns if c.startswith("macro_")]
-    return macro_data[cols_to_keep]
+    return pd.concat(feature_series, axis=1).sort_index()
 
 
 # ============================================================

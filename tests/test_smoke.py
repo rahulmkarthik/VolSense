@@ -31,6 +31,7 @@ CORE_MODULES = [
     "volsense_core.data.data_utils",
     "volsense_core.data.feature_engineering",
     "volsense_core.data.fetch",
+    "volsense_core.data.universe",
     "volsense_core.evaluation.evaluation",
     "volsense_core.evaluation.feature_selection",
     "volsense_core.evaluation.metrics",
@@ -119,8 +120,8 @@ def test_offline_guards_isolate_cache_and_block_network(tmp_path: Path) -> None:
     from volsense_core.data import data_utils, fetch
     from volsense_inference import persistence
 
-    assert fetch._DAILY_CACHE_DIR == tmp_path / "cache"
-    assert data_utils.DATA_CACHE == tmp_path / "data_cache"
+    assert fetch._get_daily_cache_dir() == tmp_path / "cache"
+    assert data_utils.get_cache_dir() == tmp_path / "cache"
     assert persistence.ROOT_DIR == tmp_path / "cache_root"
     assert persistence.LOG_DIR == tmp_path / "cache_root" / "logs"
 

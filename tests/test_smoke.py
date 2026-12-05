@@ -47,12 +47,11 @@ CORE_MODULES = [
     "volsense_core.utils.scalers",
 ]
 
-# NOTE: volsense_inference.dashboard executes Streamlit UI at import time
-# and is intentionally excluded until Milestone 5 wraps it in main().
 INFERENCE_MODULES = [
     "volsense_inference",
     "volsense_inference.analytics",
     "volsense_inference.cli.forecast",
+    "volsense_inference.dashboard",
     "volsense_inference.forecast_engine",
     "volsense_inference.model_loader",
     "volsense_inference.persistence",
@@ -61,12 +60,15 @@ INFERENCE_MODULES = [
     "volsense_inference.sector_mapping",
     "volsense_inference.service",
     "volsense_inference.signal_engine",
+    "volsense_inference.ui",
+    "volsense_inference.ui.charts",
+    "volsense_inference.ui.tabs",
 ]
 
 
 @pytest.mark.parametrize("module_name", CORE_MODULES + INFERENCE_MODULES)
 def test_package_modules_importable(module_name: str) -> None:
-    """All core and non-UI inference modules import cleanly offline."""
+    """All core, inference, and dashboard UI modules import cleanly offline."""
     mod = importlib.import_module(module_name)
     assert mod is not None
 

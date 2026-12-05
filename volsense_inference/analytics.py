@@ -66,7 +66,12 @@ class Analytics:
         assert self.processed is not None
         df = self.processed
         if horizon not in df.columns:
-            horizon = [c for c in df.columns if c.startswith("pred_vol_")][0]
+            pred_cols = [c for c in df.columns if c.startswith("pred_vol_")]
+            if not pred_cols:
+                raise ValueError(
+                    "No forecast horizon columns ('pred_vol_*') available to summarize."
+                )
+            horizon = pred_cols[0]
 
         cols = [
             "ticker",
@@ -93,19 +98,23 @@ class Analytics:
         assert self.processed is not None
         df = self.processed
         norm_ticker = ticker.upper().strip()
-        ticker_mask = df["ticker"].astype(str).str.upper() == norm_ticker
+        ticker_mask = df["ticker"].astype(str).str.strip().str.upper() == norm_ticker
         if not ticker_mask.any():
             return f"{ticker}: no data available."
 
         row = df.loc[ticker_mask].iloc[-1]
         regime = row["vol_regime"]
-        if horizon not in row:
-            horizon = [c for c in df.columns if c.startswith("pred_vol_")][0]
+        pred_cols = [c for c in df.columns if c.startswith("pred_vol_")]
+        if not pred_cols:
+            return f"{ticker}: no forecast horizons available."
+        if horizon not in row.index:
+            requested_h = horizon.replace("pred_vol_", "")
+            return f"{ticker}: no {requested_h}-day forecast available."
 
         ratio = row.get(f"{horizon}_f_r_ratio", np.nan)
         z = row.get(f"{horizon}_zscore", np.nan)
 
-        if pd.isna(ratio) or pd.isna(z):
+        if pd.isna(ratio) or pd.isna(z) or not np.isfinite(ratio) or not np.isfinite(z):
             return f"{ticker}: insufficient data for signal generation."
 
         direction = "↑ rising" if ratio > 1 else "↓ easing"
@@ -125,7 +134,12 @@ class Analytics:
         df = self.processed.copy()
 
         if horizon not in df.columns:
-            horizon = [c for c in df.columns if c.startswith("pred_vol_")][0]
+            pred_cols = [c for c in df.columns if c.startswith("pred_vol_")]
+            if not pred_cols:
+                raise ValueError(
+                    "No forecast horizon columns ('pred_vol_*') available to plot."
+                )
+            horizon = pred_cols[0]
 
         tickers = sorted(df["ticker"].unique())
         cmap = plt.colormaps.get_cmap("tab10")

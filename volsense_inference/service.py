@@ -83,6 +83,11 @@ class VolSenseService:
         """Load today's cached :class:`UniverseSnapshot` for ``model_version`` if available."""
         return self._get_cache(model_version).load_snapshot()
 
+    def get_cache_status(self, model_version: str = "volnetx") -> tuple[int, str]:
+        """Return ``(cached_ticker_count, cache_date_iso)`` for ``model_version``."""
+        cache = self._get_cache(model_version)
+        return len(cache), cache.today
+
     def _build_snapshot(
         self,
         model_version: str,
@@ -316,13 +321,18 @@ class VolSenseService:
         return df.reset_index(drop=True)
 
     def describe_ticker(
-        self, snapshot: UniverseSnapshot, ticker: str, horizon: int = 5
+        self,
+        snapshot: UniverseSnapshot,
+        ticker: str,
+        horizon: int = 5,
+        *,
+        preds_df: pd.DataFrame | None = None,
     ) -> str:
         """Return trader-facing Analytics description for ``ticker`` from any snapshot."""
-        preds_df = snapshot.to_predictions_df()
-        if preds_df.empty:
+        frame = preds_df if preds_df is not None else snapshot.to_predictions_df()
+        if frame.empty:
             return f"{ticker}: no data available."
-        analytics = Analytics(preds_df)
+        analytics = Analytics(frame)
         analytics.compute()
         return analytics.describe(ticker.upper().strip(), horizon=f"pred_vol_{horizon}")
 

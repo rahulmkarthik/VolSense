@@ -36,5 +36,7 @@ logs/
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
-# Ignore generated CSVs under data
+# Ignore generated datasets under data
 data/**/*.csv
+data/**/*.parquet
+data/processed/

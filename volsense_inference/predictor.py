@@ -112,6 +112,16 @@ def predict_single(
     feats = _get_feature_list(meta, features)
     window = int(meta.get("window", meta.get("lookback", 30)))
 
+    # Validate ticker membership & scaler presence before slicing/scaling
+    if ticker_to_id is not None and len(ticker_to_id) > 0:
+        if ticker not in ticker_to_id:
+            raise KeyError(f"{ticker}: unknown ticker (not present in model ticker_to_id)")
+        if scalers is not None and len(scalers) > 0 and ticker not in scalers:
+            raise KeyError(f"{ticker}: missing per-ticker scaler in checkpoint")
+        tid_val = ticker_to_id[ticker]
+    else:
+        tid_val = 0
+
     # Slice and copy the ticker's rows first so caller df is never mutated
     df_t = df.loc[df["ticker"] == ticker].copy()
     if "date" in df_t.columns:
@@ -136,9 +146,6 @@ def predict_single(
 
     model_device = _get_model_device(model)
     x_tensor = torch.from_numpy(x_arr).unsqueeze(0).to(model_device)
-    if ticker_to_id and ticker not in ticker_to_id:
-        logger.warning("%s: not found in ticker_to_id; falling back to embedding id 0.", ticker)
-    tid_val = ticker_to_id.get(ticker, 0) if ticker_to_id else 0
     tid_tensor = torch.tensor([tid_val], dtype=torch.long, device=model_device)
 
     yhat = _forward(model, x_tensor, tid_tensor)
@@ -193,6 +200,7 @@ def predict_batch(
     """Run predictions for a list of tickers and return a tidy DataFrame."""
     rows: list[dict[str, Any]] = []
     failed_tickers: list[str] = []
+    unknown_tickers: list[str] = []
 
     iterator = tqdm(tickers, desc="Forecasting", disable=not show_progress)
     for ticker in iterator:
@@ -200,12 +208,25 @@ def predict_batch(
             rows.append(
                 predict_single(model, meta, df, ticker, scalers, ticker_to_id, features)
             )
+        except KeyError as exc:
+            unknown_tickers.append(ticker)
+            logger.warning("%s: %s", ticker, exc.args[0] if exc.args else exc)
         except ValueError as exc:
             if "insufficient data" in str(exc):
                 failed_tickers.append(ticker)
             logger.warning("%s: %s", ticker, exc)
         except Exception as exc:
             logger.warning("%s: prediction failed (%s)", ticker, exc)
+
+    if unknown_tickers:
+        preview = ", ".join(unknown_tickers[:10])
+        suffix = "..." if len(unknown_tickers) > 10 else ""
+        logger.warning(
+            "%d unknown/unmapped ticker(s) skipped (not in model universe): %s%s",
+            len(unknown_tickers),
+            preview,
+            suffix,
+        )
 
     if failed_tickers:
         preview = ", ".join(failed_tickers[:10])

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VolSense Handoff — feat/volnetx-local-training-prep (Phase 0)</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+    --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --border: #334155;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+      --accent: #0284c7; --ok: #16a34a; --warn: #d97706; --border: #e2e8f0;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1, h2, h3 { line-height: 1.25; }
+  h1 { font-size: 1.85rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-top: 0; margin-bottom: 1.75rem; }
+  section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.4rem 1.6rem; margin-bottom: 1.4rem;
+  }
+  h2 { margin-top: 0; font-size: 1.25rem; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }
+  table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.92rem; }
+  th, td { border: 1px solid var(--border); padding: 0.5rem 0.65rem; text-align: left; }
+  th { background: rgba(56, 189, 248, 0.08); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }
+  pre {
+    background: #020617; color: #e2e8f0; padding: 0.9rem 1rem; border-radius: 8px;
+    overflow-x: auto; border: 1px solid var(--border);
+  }
+  .badge {
+    display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 600;
+  }
+  .badge-ok { background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+  .badge-info { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
+  ul { padding-left: 1.25rem; }
+  li { margin-bottom: 0.4rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VolNetX v2 Local Retraining Prep (Phase 0)</h1>
+  <p class="subtitle">
+    Branch: <code>feat/volnetx-local-training-prep</code> &nbsp;|&nbsp;
+    Target Hardware: 15-inch Apple M5 (16 GB Unified Memory, PyTorch 2.15.0 MPS) &nbsp;|&nbsp;
+    <span class="badge badge-ok">Adversarial Gate: 0 High / 0 Critical</span>
+  </p>
+
+  <section>
+    <h2>1. Plain-English Summary</h2>
+    <p>
+      This PR implements all Phase 0 pre-training blockers and pre-promotion inference hardening specified in
+      <code>docs/VOLNETX_RETRAINING_SPEC.md</code> (Rev 2) so VolNetX v2 can be retrained cleanly, deterministically,
+      and safely within 16 GB unified memory on Apple Silicon MPS:
+    </p>
+    <ul>
+      <li><strong>~60× Training Memory Reduction &amp; Vectorized Batching:</strong> Replaced eager <code>(N, 65, 23)</code> tensor materialization (~37.9 GiB peak) with a single-pass contiguous flattened array (<code>VolNetXWindowDataset</code>, ~230 MiB steady-state) and vectorized main-thread batch gather (<code>VolNetXBatchIterator</code>), eliminating macOS <code>spawn</code> worker copies.</li>
+      <li><strong>Single-Source Run Configs &amp; Metadata Integrity:</strong> Added Pydantic-validated <code>TrainRunConfig</code> (<code>--run_config runs/&lt;id&gt;.json</code>, <code>extra="forbid"</code>), changed CLI overrides to <code>default=None</code>, removed stale <code>VolSenseForecaster.fit()</code> overrides, fixed <code>volnetx_volnetx</code> double-prefixing, and guaranteed root <code>vol_window: 15</code>, full provenance in <code>meta["config"]</code>, and zero <code>y_mean</code>/<code>y_std</code> keys for VolNetX.</li>
+      <li><strong>Shared Earnings-Heat &amp; Zero-Std Blowup Prevention:</strong> Fixed commodity ETF classification in <code>get_ticker_type_map()</code>, added an explicit <code>EARNINGS_ELIGIBLE_TICKERS</code> guard directly inside <code>add_earnings_heat()</code> / <code>build_features()</code>, skipped unused <code>vol_entropy</code> when excluded, and enforced <code>MIN_STD_FLOOR = 1e-6 → 1.0</code> in <code>TorchStandardScaler</code>.</li>
+      <li><strong>MPS Stability, Canonical Selection &amp; Phase 1–5 Tooling:</strong> Added canonical equal-horizon realized-vol RMSE + QLIKE validation with single end-of-loop device sync, per-step non-finite loss/grad-norm abort (5 consecutive steps), incremental best-checkpoint saving, plus <code>scripts/build_volnetx_dataset.py</code>, <code>scripts/benchmark_m5_mps.py</code>, <code>scripts/evaluate_volnetx_ablation.py</code>, and <code>runs/A0_baseline.json</code>–<code>A4_no_earnings.json</code>.</li>
+      <li><strong>Serve-Time Hardening (C2, C3, C4, C6):</strong> Unknown tickers outside <code>ticker_to_id</code> are skipped instead of aliased to id <code>0</code>, <code>VolSenseService.get_universe_tickers()</code> prefers checkpoint <code>ticker_to_id</code>, daily snapshot cache filenames embed an 8-char SHA-256 checkpoint fingerprint for automatic mid-day invalidation on promotion, and default <code>lookback_days</code> bumped from <code>200</code> to <code>240</code>.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. PR &amp; Verification Evidence</h2>
+    <table>
+      <thead>
+        <tr><th>Gate</th><th>Status</th><th>Details</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Lint (<code>ruff check .</code>)</strong></td>
+          <td><span class="badge badge-ok">PASS</span></td>
+          <td>0 errors across core, inference, scripts, and tests.</td>
+        </tr>
+        <tr>
+          <td><strong>Unit &amp; Integration (<code>pytest</code>)</strong></td>
+          <td><span class="badge badge-ok">PASS</span></td>
+          <td>122 passed in sandbox + 27/27 passed with Apple Silicon MPS active (123 total tests, 0 failures).</td>
+        </tr>
+        <tr>
+          <td><strong>Fresh-Context Adversarial Review</strong></td>
+          <td><span class="badge badge-ok">PASS (0 High)</span></td>
+          <td>Pass 1 (Correctness/Quant) + Pass 2 (Adversarial/M5 MPS) surfaced 3 High issues (persistence vs. checkpoint sample alignment, validation MPS→CPU syncs/benchmark parity, and <code>v507</code> compat features/window); all resolved and verified by fresh-context re-review (0 Critical, 0 High, 0 Medium).</td>
+        </tr>
+        <tr>
+          <td><strong>Git-Ignore Safety (<code>H1</code>)</strong></td>
+          <td><span class="badge badge-ok">PASS</span></td>
+          <td><code>git check-ignore data/processed/volnetx_v2_dataset.parquet</code> exits <code>0</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Key Modified &amp; Added Files</h3>
+    <table>
+      <thead>
+        <tr><th>File</th><th>Summary</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>.gitignore</code></td><td>Ignore <code>data/processed/</code> and <code>data/**/*.parquet</code>.</td></tr>
+        <tr><td><code>volsense_core/models/volnetx.py</code></td><td>Lazy <code>VolNetXWindowDataset</code>, vectorized <code>VolNetXBatchIterator</code>, single-pass builder, canonical RMSE/QLIKE validation with single host sync, 5-step non-finite abort, incremental <code>best_ckpt_path</code>.</td></tr>
+        <tr><td><code>volsense_core/cli/train_model.py</code></td><td>Pydantic <code>TrainRunConfig</code>, <code>--run_config</code>, <code>default=None</code> overrides, Parquet column projection, history &amp; best-ckpt saving.</td></tr>
+        <tr><td><code>volsense_core/forecaster_core.py</code></td><td>Removed stale VolNetXConfig overrides, chunked 512-batch sliding inference, fixed double-prefix in <code>save()</code>.</td></tr>
+        <tr><td><code>volsense_core/utils/checkpoint_utils.py</code></td><td>Root <code>vol_window: 15</code>, full resolved <code>meta["config"]</code> provenance, forbid <code>y_mean</code>/<code>y_std</code> on VolNetX.</td></tr>
+        <tr><td><code>volsense_core/utils/scalers.py</code></td><td><code>MIN_STD_FLOOR = 1e-6 → 1.0</code> in <code>fit()</code>, <code>transform()</code>, and <code>inverse_transform()</code>.</td></tr>
+        <tr><td><code>volsense_core/data/universe.py</code> &amp; <code>feature_engineering.py</code></td><td>Commodity type fix, <code>EARNINGS_ELIGIBLE_TICKERS</code> shared guard, canonical <code>VOLNETX_23_FEATURES</code>, skip unused <code>vol_entropy</code>.</td></tr>
+        <tr><td><code>volsense_inference/{predictor,persistence,service,forecast_engine}.py</code></td><td>Skip unknown tickers, checkpoint-hash cache invalidation, <code>lookback_days=240</code>, pass <code>include=</code> to <code>build_features()</code>.</td></tr>
+        <tr><td><code>scripts/{build_volnetx_dataset,benchmark_m5_mps,evaluate_volnetx_ablation}.py</code> &amp; <code>runs/A*.json</code></td><td>End-to-end Phase 1–5 dataset builder/auditor, M5 MPS parity &amp; 7-hour budget gate, aligned ablation/persistence evaluator, and 5 validated ablation configs.</td></tr>
+        <tr><td><code>tests/test_volnetx_prep.py</code></td><td>12 comprehensive Phase 0 unit tests covering H1, C1, §2, L1, M1/M2, C2–C6, L6, and R3.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. Concept Reference Guide</h2>
+    <ul>
+      <li><strong>Prefix-Sum Embargo Window Masking:</strong> Using a cumulative sum of <code>(split != 0)</code> allows checking whether all <code>W=65</code> lookback timesteps lie strictly inside the training split in <code>O(N)</code> time and <code>O(N)</code> memory without allocating a <code>(2.45M, 65)</code> boolean matrix.</li>
+      <li><strong>QLIKE Volatility Loss:</strong> Quasi-Likelihood loss <code>(rv_true² / rv_pred²) - log(rv_true² / rv_pred²) - 1</code> is a strictly consistent scoring function for conditional variance (Patton, 2011) that penalizes under-predicting volatility spikes asymmetrically.</li>
+      <li><strong>MPS Device-Side Accumulation:</strong> Calling <code>.item()</code> or <code>.cpu()</code> inside an Apple Silicon Metal loop forces a synchronous GPU command-buffer flush. Accumulating validation SSE/QLIKE/finite flags on device and syncing once per epoch eliminates thousands of host stalls.</li>
+      <li><strong>Checkpoint Fingerprint Cache Invalidation:</strong> Embedding an 8-char SHA-256 digest of <code>.meta.json</code> + <code>.pth</code> into daily snapshot cache filenames ensures mid-day model promotions never serve stale cached forecasts.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Manual Test Command</h2>
+    <pre><code>uv run ruff check . && uv run pytest -v tests/test_volnetx_prep.py tests/test_training_and_checkpoints.py</code></pre>
+  </section>
+</main>
+</body>
+</html>

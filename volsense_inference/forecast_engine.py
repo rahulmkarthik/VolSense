@@ -39,7 +39,7 @@ class Forecast:
         checkpoints_dir: str | Path | None = None,
         start: str = "2005-01-01",
         device: str = "cpu",
-        lookback_days: int = 200,
+        lookback_days: int = 240,
         include_macro: bool | None = None,
         include_earnings: bool | None = None,
     ) -> None:
@@ -105,8 +105,10 @@ class Forecast:
             keep_price=True,
         )
 
+        extra_include = [f for f in self.features if f != "return"] if self.features else None
         df_recent = build_features(
             df_raw,
+            include=extra_include,
             include_macro=self.include_macro,
             include_earnings=self.include_earnings,
         )

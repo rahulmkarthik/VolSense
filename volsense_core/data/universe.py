@@ -802,10 +802,27 @@ def get_ticker_type_map(version: str = "v507") -> dict[str, str]:
             ticker_type[ticker] = "FX"
         elif "Fixed Income" in sector:
             ticker_type[ticker] = "Bond"
+        elif "Commodities" in sector:
+            ticker_type[ticker] = "Commodity"
         else:
             ticker_type[ticker] = "Equity"
 
     return ticker_type
+
+
+# Explicit set of true corporate equities eligible for earnings-event heat.
+# Excludes Index/ETF, Commodities, Fixed Income, FX, Crypto, and Volatility/Hedge instruments.
+EARNINGS_ELIGIBLE_TICKERS: frozenset[str] = frozenset(
+    t
+    for version in ("v507", "v109")
+    for t, t_type in get_ticker_type_map(version).items()
+    if t_type == "Equity"
+)
+
+
+def is_earnings_eligible(ticker: str) -> bool:
+    """Return ``True`` only for corporate equity tickers eligible for earnings-event heat."""
+    return str(ticker).upper().strip() in EARNINGS_ELIGIBLE_TICKERS
 
 
 def export_to_json(path: str | Path = "sector_map.json") -> None:
@@ -848,6 +865,7 @@ def get_color(sector: str) -> str:
 
 
 __all__ = [
+    "EARNINGS_ELIGIBLE_TICKERS",
     "SECTOR_COLORS",
     "SECTOR_MAP_109",
     "SECTOR_MAP_507",
@@ -855,4 +873,5 @@ __all__ = [
     "get_color",
     "get_sector_map",
     "get_ticker_type_map",
+    "is_earnings_eligible",
 ]

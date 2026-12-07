@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VolSense Evaluation Modules Audit &amp; Consolidation — fix/eval-modules-audit</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+    --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --border: #334155;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+      --accent: #0284c7; --ok: #16a34a; --warn: #d97706; --err: #dc2626; --border: #e2e8f0;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1, h2, h3 { line-height: 1.25; }
+  h1 { font-size: 1.85rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-top: 0; margin-bottom: 1.75rem; }
+  section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.4rem 1.6rem; margin-bottom: 1.4rem;
+  }
+  h2 {
+    margin-top: 0; font-size: 1.25rem; color: var(--accent);
+    border-bottom: 1px solid var(--border); padding-bottom: 0.5rem;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.91rem; }
+  th, td { border: 1px solid var(--border); padding: 0.5rem 0.65rem; text-align: left; vertical-align: top; }
+  th { background: rgba(56, 189, 248, 0.08); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.87em; }
+  pre {
+    background: #020617; color: #e2e8f0; padding: 0.9rem 1rem; border-radius: 8px;
+    overflow-x: auto; border: 1px solid var(--border);
+  }
+  .badge {
+    display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 600;
+  }
+  .badge-ok { background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+  .badge-warn { background: rgba(251, 191, 36, 0.16); color: var(--warn); }
+  ul { padding-left: 1.25rem; }
+  li { margin-bottom: 0.45rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VolSense Baked-In Evaluation Modules — Audit &amp; Hardening</h1>
+  <p class="subtitle">
+    Branch: <code>fix/eval-modules-audit</code> &middot; Isolated worktree from <code>main</code> &middot; Target: PR to <code>main</code>
+  </p>
+
+  <section>
+    <h2>1. Plain-English Summary</h2>
+    <p>
+      This milestone independently audited VolSense's baked-in evaluation package
+      (<code>volsense_core/evaluation/{metrics,evaluation,feature_selection}.py</code>)
+      against the retraining/promotion evaluators in <code>volsense_core/models/volnetx.py</code>
+      and <code>scripts/evaluate_volnetx_ablation.py</code>, and consolidated the canonical
+      volatility evaluation math into <code>volsense_core/evaluation/metrics.py</code>.
+    </p>
+    <ul>
+      <li><strong>Canonical Volatility Metrics (<code>metrics.py</code>):</strong> Added Patton (2011) normalized <code>qlike()</code> (overflow-safe divide-before-square + log-difference formulation), <code>log_bias()</code>, <code>direction_auc()</code>, <code>pearson_corr()</code>, and pooled <code>compute_horizon_metrics()</code>. Hardened all metrics with finite-safe masking, pandas nullable <code>Float64</code>/<code>pd.NA</code> coercion, symmetric <code>max(|y_true|, eps)</code> MAPE denominator, exact IEEE-754 constant-target <code>r2_score()</code> returning <code>NaN</code> (fixing both the <code>+1e-8</code> distortion and float64 mean-rounding <code>~-3.2e30</code> bug), and <code>eps</code> clamping on <code>y_pred &lt;= 0</code> to prevent selection bias.</li>
+      <li><strong>Headless, Chronologically Correct <code>ModelEvaluator</code> (<code>evaluation.py</code>):</strong> Positionally sorts each <code>(ticker, horizon)</code> group by <code>asof_date</code>/<code>date</code> via <code>iloc</code> before computing Durbin-Watson and <code>ACF_SumSq</code> (immune to duplicate DataFrame index labels from concatenated CV folds); unified residual sign convention to <code>forecast_vol - realized_vol</code> across metrics and plots; upgraded <code>summarize()</code> to report canonical pooled metrics alongside unweighted <code>TickerMean_*</code> diagnostics; preserved canonical columns on empty <code>regime_summary()</code>; and moved <code>matplotlib</code>/<code>seaborn</code>/<code>qqplot</code> to lazy imports.</li>
+      <li><strong>Leakage-Safe, Scale-Invariant <code>feature_selection.py</code>:</strong> Automatically excludes all protected target/metadata columns (<code>DEFAULT_EXCLUDE_COLS</code> including both <code>realized_vol</code> and <code>realized_vol_log</code>) and non-numeric columns, drops non-finite rows cleanly, standardizes features via <code>StandardScaler</code> before <code>RidgeCV</code> RFE, cleans <code>(X, y)</code> once in <code>rank_features()</code>, and lazy-imports plotting libraries.</li>
+      <li><strong>Downstream Consolidation Readiness:</strong> <code>compute_horizon_metrics()</code> exposes the exact schema (<code>n</code>, <code>rmse</code>, <code>mae</code>, <code>mape_pct</code>, <code>r2</code>, <code>corr</code>, <code>qlike</code>, <code>dir_auc</code>, <code>log_bias</code>) so <code>scripts/evaluate_volnetx_ablation.py</code> (on <code>feat/volnetx-local-training-prep</code>) can switch to importing it directly once merged, while <code>volnetx.py</code> keeps its on-device PyTorch validation loop mathematically aligned 1:1.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. PR &amp; Verification Evidence</h2>
+    <table>
+      <thead>
+        <tr><th>File</th><th>Key Changes</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>volsense_core/evaluation/metrics.py</code></td>
+          <td>Added <code>qlike</code>, <code>log_bias</code>, <code>direction_auc</code>, <code>pearson_corr</code>, <code>compute_horizon_metrics</code>; finite/nullable-dtype/constant-target/<code>eps</code> guards; preserved backwards-compatible <code>evaluate_forecasts</code> keys.</td>
+        </tr>
+        <tr>
+          <td><code>volsense_core/evaluation/evaluation.py</code></td>
+          <td>Positional chronological sort (<code>_sort_chronologically</code>) before DW/ACF; unified <code>forecast_vol - realized_vol</code> residual sign; pooled + <code>TickerMean_*</code> <code>summarize()</code>; QLIKE/LogBias/DirAUC; lazy plotting imports; schema-safe empty <code>regime_summary()</code>.</td>
+        </tr>
+        <tr>
+          <td><code>volsense_core/evaluation/feature_selection.py</code></td>
+          <td><code>DEFAULT_EXCLUDE_COLS</code> target-leakage guard; numeric-only + finite-row sanitization; <code>StandardScaler</code> before <code>RidgeCV</code> RFE; single-pass <code>rank_features()</code>; lazy plotting imports; <code>top_n &gt;= 1</code> validation.</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_evaluation_modules.py</code></td>
+          <td>10 comprehensive unit/regression test functions covering QLIKE asymmetry, log_bias, direction_auc, IEEE-754 constant-target R², nullable <code>Float64</code>, shuffled &amp; duplicate-index DW/ACF, pooled vs. ticker-mean Jensen's inequality, lazy import isolation, target-leakage blocking, and RFE scale-invariance.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Verification &amp; Two-Level Adversarial Review</h3>
+    <ul>
+      <li><span class="badge badge-ok">PASS</span> <strong>Lint:</strong> <code>uv run ruff check .</code> — All checks passed (0 errors).</li>
+      <li><span class="badge badge-ok">PASS</span> <strong>Tests (CPU):</strong> <code>uv run pytest -v</code> — 121 passed, 0 failed.</li>
+      <li><span class="badge badge-ok">PASS</span> <strong>Pass 1 (Correctness &amp; Math):</strong> Caught and fixed IEEE-754 float64 constant-target rounding bug where <code>np.mean([0.2, 0.2, 0.2]) != 0.2</code> produced <code>ss_tot = 2.3e-33</code> and <code>R2 = -3.2e30</code>; fixed via exact <code>np.all(yt == yt[0])</code> guard.</li>
+      <li><span class="badge badge-ok">PASS</span> <strong>Pass 2 (Fresh-Context Adversarial Review — 2 Iterations):</strong>
+        <ul>
+          <li><em>Iteration 1:</em> Identified 1 High (duplicate-index quadratic row explosion in <code>_sort_chronologically</code>), 3 Medium (<code>rv_today</code> NaN coupling in <code>summarize()</code>, <code>y_pred &lt;= 0</code> selection bias, 0-column empty <code>regime_summary()</code>), and 4 Low findings. All 8 fixed with dedicated regression tests.</li>
+          <li><em>Iteration 2:</em> <strong>0 High, 0 Medium</strong>, 3 Low (QLIKE extreme-magnitude overflow, MAPE <code>eps</code> parity between <code>compute_metrics</code> and <code>summarize</code>, <code>top_n &lt; 1</code> / DataFrame coercion). All 3 Low polish fixes also applied and verified.</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>3. Concept Reference Guide</h2>
+    <ul>
+      <li><strong>QLIKE Loss (Patton, 2011):</strong> Normalized quasi-likelihood loss <code>L(sigma^2, h) = sigma^2/h - ln(sigma^2/h) - 1 &gt;= 0</code>. Strictly consistent for conditional variance under imperfect volatility proxies and asymmetrically penalizes volatility under-prediction (tail-risk underestimation) more heavily than over-prediction.</li>
+      <li><strong>Jensen's Inequality in Horizon Aggregation:</strong> Because <code>sqrt(.)</code> is strictly concave, the unweighted mean of per-ticker RMSEs is always <code>&lt;=</code> pooled RMSE across heterogeneous volatility regimes. Reporting pooled metrics as primary alongside <code>TickerMean_*</code> prevents optimistic bias.</li>
+      <li><strong>Durbin-Watson &amp; ACF Sum-of-Squares:</strong> Time-series residual autocorrelation diagnostics strictly require chronological ordering within each <code>(ticker, horizon)</code> group; computing them on unsorted or duplicated rows invalidates lag-1..k structure.</li>
+      <li><strong>Scale-Invariant RFE with RidgeCV:</strong> L2 regularization penalizes <code>||beta||_2^2</code>, so unstandardized features with large magnitudes get shrunk to tiny coefficients and eliminated prematurely unless standardized first.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Manual Test Command</h2>
+    <p>Run lint and the full evaluation &amp; smoke test suites from the repo root:</p>
+    <pre><code>uv run ruff check . &amp;&amp; uv run pytest -v tests/test_evaluation_modules.py tests/test_smoke.py tests/test_training_and_checkpoints.py -k "evaluation or metrics or garch or evaluator or acf or forecast"</code></pre>
+  </section>
+</main>
+</body>
+</html>

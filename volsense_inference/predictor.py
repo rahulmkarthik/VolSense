@@ -130,6 +130,12 @@ def predict_single(
     if len(df_t) < window:
         raise ValueError(f"{ticker}: insufficient data ({len(df_t)} rows, need {window})")
 
+    anchor_rv: float | None = None
+    if "realized_vol" in df_t.columns:
+        raw_anchor = df_t["realized_vol"].iloc[-1]
+        if not pd.isna(raw_anchor):
+            anchor_rv = float(raw_anchor)
+
     missing = [f for f in feats if f not in df_t.columns]
     if missing:
         logger.warning("%s: missing features %s, filling with 0.0.", ticker, missing)
@@ -171,6 +177,12 @@ def predict_single(
         arch_name = str(meta.get("arch", "")).lower()
         if "globalvolforecaster" in arch_name or "volnetx" in arch_name:
             looks_like_log = True
+
+    # Reconstruct log-volatility level for residual_log models (y_hat = log(rv_t) + delta_hat)
+    if str(cfg_meta.get("target_mode", "level")).strip().lower() == "residual_log":
+        if anchor_rv is None or not np.isfinite(anchor_rv):
+            raise ValueError(f"{ticker}: non-finite realized_vol anchor for residual_log model")
+        yhat = yhat + float(np.log(max(anchor_rv, 0.0) + 1e-6))
 
     if looks_like_log:
         yhat = np.exp(yhat)

@@ -66,7 +66,8 @@ class TrainRunConfig(BaseModel):
     lr: float | None = Field(default=None, gt=0.0)
     weight_decay: float | None = Field(default=None, ge=0.0)
     grad_clip: float | None = Field(default=None, ge=0.0)
-    loss_type: Literal["mse", "huber"] | None = None
+    loss_type: Literal["mse", "mse_unweighted", "huber", "qlike"] | None = None
+    target_mode: Literal["level", "residual_log"] | None = None
     loss_horizon_weights: list[float] | None = None
     cosine_schedule: bool | None = None
     seed: int | None = None
@@ -165,8 +166,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--loss_type",
         type=str,
         default=None,
-        choices=["mse", "huber"],
+        choices=["mse", "mse_unweighted", "huber", "qlike"],
         help="Training loss type.",
+    )
+    parser.add_argument(
+        "--target_mode",
+        type=str,
+        default=None,
+        choices=["level", "residual_log"],
+        help="Target formulation ('level' or 'residual_log').",
     )
     parser.add_argument("--seed", type=int, default=None, help="Optional deterministic RNG seed.")
     parser.add_argument(
@@ -236,6 +244,7 @@ def resolve_run_config(args: argparse.Namespace) -> TrainRunConfig:
         "weight_decay": args.weight_decay,
         "grad_clip": args.grad_clip,
         "loss_type": args.loss_type,
+        "target_mode": args.target_mode,
         "seed": args.seed,
         "save_dir": args.save_dir,
         "version": args.version,

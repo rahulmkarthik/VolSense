@@ -192,6 +192,7 @@ def build_meta_from_model(
     provenance_keys = (
         "window",
         "horizons",
+        "target_mode",
         "val_mode",
         "val_start",
         "val_end",

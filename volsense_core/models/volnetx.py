@@ -52,7 +52,8 @@ class VolNetXConfig:
     cosine_schedule: bool = True
     grad_clip: float = 0.5
     weight_decay: float = 1e-3
-    loss_type: str = "mse"  # 'mse' or 'huber'
+    loss_type: str = "mse"  # 'mse', 'mse_unweighted', 'huber', or 'qlike'
+    target_mode: str = "level"  # 'level' or 'residual_log'
     batch_size: int = 256
     epochs: int = 50
     stride: int = 1
@@ -224,6 +225,7 @@ class VolNetXWindowDataset(Dataset):
         ticker_ids: np.ndarray,
         window: int,
         horizons: list[int] | tuple[int, ...],
+        return_anchor: bool = False,
     ) -> None:
         self.x_flat = np.ascontiguousarray(x_flat, dtype=np.float32)
         self.y_flat = np.ascontiguousarray(y_flat, dtype=np.float32)
@@ -231,25 +233,32 @@ class VolNetXWindowDataset(Dataset):
         self.ticker_ids = np.ascontiguousarray(ticker_ids, dtype=np.int64)
         self.window = int(window)
         self.horizons = np.asarray(horizons, dtype=np.int64)
+        self.return_anchor = bool(return_anchor)
         self._win_arange = np.arange(self.window, dtype=np.int64)
 
     def __len__(self) -> int:
         return int(len(self.end_indices))
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, ...]:
         end = int(self.end_indices[idx])
         x_win = torch.from_numpy(self.x_flat[end - self.window : end].copy())
         tid = torch.tensor(int(self.ticker_ids[idx]), dtype=torch.long)
         y_tgt = torch.from_numpy(self.y_flat[end + self.horizons - 1].copy())
+        if self.return_anchor:
+            y_anchor = torch.tensor(float(self.y_flat[end - 1]), dtype=torch.float32)
+            return x_win, tid, y_tgt, y_anchor
         return x_win, tid, y_tgt
 
-    def get_batch(self, indices: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Gather a full mini-batch of ``(X, tidx, Y)`` in a single vectorized NumPy op."""
+    def get_batch(self, indices: np.ndarray) -> tuple[torch.Tensor, ...]:
+        """Gather a full mini-batch of ``(X, tidx, Y[, y_anchor])`` in one vectorized op."""
         ends = self.end_indices[indices]
         offsets = ends[:, None] - self.window + self._win_arange[None, :]
         x_batch = torch.from_numpy(self.x_flat[offsets])
         t_batch = torch.from_numpy(self.ticker_ids[indices])
         y_batch = torch.from_numpy(self.y_flat[ends[:, None] + self.horizons[None, :] - 1])
+        if self.return_anchor:
+            anchor_batch = torch.from_numpy(self.y_flat[ends - 1])
+            return x_batch, t_batch, y_batch, anchor_batch
         return x_batch, t_batch, y_batch
 
 
@@ -370,6 +379,9 @@ def build_volnetx_dataset(
         print("   ⚖️ Fitting PER-TICKER scalers (Train split only, single pass)...")
         scaler = {}
 
+    target_mode = str(getattr(config, "target_mode", "level")).strip().lower() if config else "level"
+    return_anchor = target_mode == "residual_log"
+
     x_chunks: list[np.ndarray] = []
     y_chunks: list[np.ndarray] = []
     train_end_chunks: list[np.ndarray] = []
@@ -435,6 +447,8 @@ def build_volnetx_dataset(
             target_splits = np.stack([split_t[valid_ends + h - 1] for h in horizons], axis=1)
             y_targets = np.stack([y_t[valid_ends + h - 1] for h in horizons], axis=1)
             finite_targets = np.all(np.isfinite(y_targets), axis=1)
+            if return_anchor:
+                finite_targets &= np.isfinite(y_t[valid_ends - 1])
 
             is_train = np.all(target_splits == 0, axis=1) & all_inputs_train & finite_targets
             is_val = np.all(target_splits == 1, axis=1) & finite_targets
@@ -476,6 +490,7 @@ def build_volnetx_dataset(
             ticker_ids=np.concatenate(train_tid_chunks),
             window=window,
             horizons=horizons,
+            return_anchor=return_anchor,
         )
 
     val_ds: VolNetXWindowDataset | None = None
@@ -487,6 +502,7 @@ def build_volnetx_dataset(
             ticker_ids=np.concatenate(val_tid_chunks),
             window=window,
             horizons=horizons,
+            return_anchor=return_anchor,
         )
 
     train_loader = (
@@ -560,8 +576,23 @@ def train_volnetx(
         )
 
     loss_type = getattr(config, "loss_type", "mse").lower()
-    if loss_type not in ("mse", "huber"):
-        raise ValueError(f"Unsupported loss_type '{loss_type}'. Expected 'mse' or 'huber'.")
+    if loss_type not in ("mse", "mse_unweighted", "huber", "qlike"):
+        raise ValueError(
+            f"Unsupported loss_type '{loss_type}'. "
+            "Expected 'mse', 'mse_unweighted', 'huber', or 'qlike'."
+        )
+    target_mode = str(getattr(config, "target_mode", "level")).strip().lower()
+    if target_mode not in ("level", "residual_log"):
+        raise ValueError(
+            f"Unsupported target_mode '{target_mode}'. Expected 'level' or 'residual_log'."
+        )
+    if target_mode == "residual_log" and "log" not in str(
+        getattr(config, "target_col", "realized_vol_log")
+    ).lower():
+        raise ValueError(
+            "target_mode='residual_log' requires a log-volatility target_col "
+            f"(got '{getattr(config, 'target_col', None)}')."
+        )
     criterion: nn.Module = (
         nn.HuberLoss(delta=1.0, reduction="none")
         if loss_type == "huber"
@@ -588,20 +619,44 @@ def train_volnetx(
         epoch_loss_sum = 0.0
         epoch_finite_steps = 0
 
-        for step_idx, (x, tidx, y) in enumerate(train_loader, start=1):
+        for step_idx, batch in enumerate(train_loader, start=1):
+            if len(batch) == 4:
+                x, tidx, y, y_anchor = batch
+                y_anchor = y_anchor.to(device, non_blocking=False)
+            else:
+                x, tidx, y = batch
+                y_anchor = None
             x = x.to(device, non_blocking=False)
             tidx = tidx.to(device, non_blocking=False)
             y = y.to(device, non_blocking=False)
 
             optimizer.zero_grad(set_to_none=True)
-            preds = model(tidx, x)
-            loss = torch.zeros((), device=device, dtype=preds.dtype)
+            if target_mode == "residual_log" and y_anchor is None:
+                raise ValueError(
+                    "target_mode='residual_log' requires a 4-tuple batch (x, tidx, y, y_anchor)."
+                )
+            preds_raw = model(tidx, x)
+            preds_log = (
+                preds_raw + y_anchor.unsqueeze(1)
+                if (target_mode == "residual_log" and y_anchor is not None)
+                else preds_raw
+            )
+            loss = torch.zeros((), device=device, dtype=preds_log.dtype)
             for i, w in enumerate(horizon_weights):
                 if loss_type == "huber":
-                    raw_loss = criterion(preds[:, i], y[:, i])
+                    raw_loss = criterion(preds_log[:, i], y[:, i])
+                    loss = loss + w * raw_loss.mean()
+                elif loss_type == "mse_unweighted":
+                    raw_loss = (preds_log[:, i] - y[:, i]) ** 2
+                    loss = loss + w * raw_loss.mean()
+                elif loss_type == "qlike":
+                    # Exact log-vol QLIKE: exp(-2 * e) + 2 * e - 1 where e = pred_log - true_log
+                    err = preds_log[:, i] - y[:, i]
+                    clamped = (-2.0 * err).clamp(min=-6.0, max=6.0)
+                    raw_loss = torch.exp(clamped) - clamped - 1.0
                     loss = loss + w * raw_loss.mean()
                 else:
-                    raw_loss = (preds[:, i] - y[:, i]) ** 2
+                    raw_loss = (preds_log[:, i] - y[:, i]) ** 2
                     weight = 1.0 + (y[:, i] > -1.0).float() * 1.5
                     loss = loss + w * (weight * raw_loss).mean()
 
@@ -692,11 +747,26 @@ def train_volnetx(
 
         with torch.no_grad():
             if val_loader is not None:
-                for x, tidx, y in val_loader:
+                for batch in val_loader:
+                    if len(batch) == 4:
+                        x, tidx, y, y_anchor = batch
+                        y_anchor = y_anchor.to(device, non_blocking=False)
+                    else:
+                        x, tidx, y = batch
+                        y_anchor = None
                     x = x.to(device, non_blocking=False)
                     tidx = tidx.to(device, non_blocking=False)
                     y = y.to(device, non_blocking=False)
-                    preds = model(tidx, x)
+                    if target_mode == "residual_log" and y_anchor is None:
+                        raise ValueError(
+                            "target_mode='residual_log' requires a 4-tuple validation batch."
+                        )
+                    preds_raw = model(tidx, x)
+                    preds = (
+                        preds_raw + y_anchor.unsqueeze(1)
+                        if (target_mode == "residual_log" and y_anchor is not None)
+                        else preds_raw
+                    )
 
                     val_all_finite = (
                         val_all_finite & torch.isfinite(preds).all() & torch.isfinite(y).all()
@@ -706,6 +776,10 @@ def train_volnetx(
                     for i, w in enumerate(horizon_weights):
                         if loss_type == "huber":
                             raw_loss = criterion(preds[:, i], y[:, i])
+                        elif loss_type == "qlike":
+                            err = preds[:, i] - y[:, i]
+                            clamped = (-2.0 * err).clamp(min=-6.0, max=6.0)
+                            raw_loss = torch.exp(clamped) - clamped - 1.0
                         else:
                             raw_loss = (preds[:, i] - y[:, i]) ** 2
                         batch_loss = batch_loss + w * raw_loss.mean()

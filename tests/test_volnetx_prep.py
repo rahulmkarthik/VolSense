@@ -543,3 +543,59 @@ def test_persistence_baseline_alignment_and_budget_calculator(
     )
     assert plan_mid["selected_tier"]["tier"] in (1, 2)
     assert plan_mid["fits_budget"]
+
+
+def test_residual_log_target_mode_and_qlike_loss_end_to_end(
+    ohlcv_builder, tmp_path: Path
+) -> None:
+    """residual_log + qlike trains cleanly, persists target_mode, and reconstructs via anchor."""
+    df = _make_23_feature_panel(ohlcv_builder, tickers=("AAPL", "MSFT"), periods=140)
+    dates = sorted(df["date"].unique())
+    val_start = pd.Timestamp(dates[70]).strftime("%Y-%m-%d")
+
+    vf = VolSenseForecaster(
+        method="volnetx",
+        device="cpu",
+        window=10,
+        horizons=[1, 5, 10],
+        val_start=val_start,
+        embargo_days=5,
+        extra_features=["vol_3d", "vol_10d", "vol_ratio"],
+        target_mode="residual_log",
+        loss_type="qlike",
+        epochs=2,
+        batch_size=32,
+        hidden_dim=16,
+        emb_dim=4,
+        num_layers=1,
+        seed=42,
+    )
+    vf.fit(df)
+    vf.save(save_dir=str(tmp_path), version="volnetx_res_test", device="cpu")
+
+    model, meta, scalers, t2i, features = load_model(
+        "volnetx_res_test", checkpoints_dir=str(tmp_path), device="cpu", strict=True
+    )
+    assert meta["config"]["target_mode"] == "residual_log"
+    assert meta["config"]["loss_type"] == "qlike"
+
+    # Zero out model output -> residual_log prediction MUST equal exact persistence (rv_today)!
+    with torch.no_grad():
+        for p in model.parameters():
+            p.zero_()
+    pred_zero = predictor.predict_single(model, meta, df, "AAPL", scalers, t2i, features)
+    rv_last = float(df[df["ticker"] == "AAPL"].sort_values("date")["realized_vol"].iloc[-1])
+    for h in (1, 5, 10):
+        assert pred_zero[f"pred_vol_{h}"] == pytest.approx(rv_last + 1e-6, rel=1e-5)
+
+    # evaluate_checkpoint also reconstructs residual_log identically
+    summary, _ = evaluate_volnetx_ablation.evaluate_checkpoint(
+        "volnetx_res_test",
+        df=df,
+        eval_start=val_start,
+        checkpoints_dir=str(tmp_path),
+        device="cpu",
+    )
+    assert summary["nan_inf_count"] == 0
+    assert np.isfinite(summary["mean_rmse"])
+    assert np.isfinite(summary["mean_qlike"])

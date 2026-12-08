@@ -367,6 +367,13 @@ class VolSenseForecaster:
             preds_batch = np.vstack(pred_chunks)
 
             target_name = str(getattr(self.cfg, "target_col", "realized_vol_log")).lower()
+            target_mode = str(getattr(self.cfg, "target_mode", "level")).strip().lower()
+            if target_mode == "residual_log":
+                rv_anchor = np.log(
+                    np.maximum(df_t["realized_vol"].to_numpy(dtype=np.float64)[asof_indices], 0.0)
+                    + 1e-6
+                )
+                preds_batch = preds_batch + rv_anchor[:, None]
             preds_realized = np.exp(preds_batch) if "log" in target_name else preds_batch
             window_dates = df_t["date"].to_numpy()[asof_indices]
             realized_matrix = np.column_stack(

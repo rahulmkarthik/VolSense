@@ -199,6 +199,7 @@ def evaluate_checkpoint(
     cfg_meta = meta.get("config") or {}
     tc = str(cfg_meta.get("target_col") or meta.get("target_col") or "").lower()
     is_log = "_log" in tc or tc.endswith("log") or not tc
+    target_mode = str(cfg_meta.get("target_mode", "level")).strip().lower()
 
     start_ts = pd.to_datetime(eval_start)
     end_ts = pd.to_datetime(eval_end) if eval_end else None
@@ -269,10 +270,12 @@ def evaluate_checkpoint(
                 preds_chunks.append(out)
 
         preds_raw = np.vstack(preds_chunks)
+        rv_today = rv_arr[asof_idx]
+        if target_mode == "residual_log":
+            preds_raw = preds_raw + np.log(np.maximum(rv_today, 0.0) + 1e-6)[:, None]
         preds_rv = np.exp(preds_raw) if is_log else preds_raw
         nan_inf_count += int(np.sum(~np.isfinite(preds_rv)))
 
-        rv_today = rv_arr[asof_idx]
         for h_i, h in enumerate(horizons):
             all_records.append(
                 pd.DataFrame(

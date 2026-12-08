@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VolSense Handoff — VolNetX v2.1 Evaluation Notebook &amp; PDF Report</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+    --accent: #38bdf8; --ok: #4ade80; --border: #334155;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+      --accent: #0284c7; --ok: #16a34a; --border: #e2e8f0;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-top: 0; margin-bottom: 1.5rem; }
+  section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.35rem 1.55rem; margin-bottom: 1.35rem;
+  }
+  h2 { margin-top: 0; font-size: 1.2rem; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 0.45rem; }
+  table { width: 100%; border-collapse: collapse; margin: 0.7rem 0; font-size: 0.89rem; }
+  th, td { border: 1px solid var(--border); padding: 0.45rem 0.6rem; text-align: left; }
+  th { background: rgba(56, 189, 248, 0.08); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.87em; }
+  pre {
+    background: #020617; color: #e2e8f0; padding: 0.85rem 1rem; border-radius: 8px;
+    overflow-x: auto; border: 1px solid var(--border);
+  }
+  .badge { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <h1>VolNetX v2.1 Full Internal Evaluation — Notebook &amp; PDF Combo</h1>
+  <p class="subtitle">
+    Branch: <code>docs/volnetx-v2-1-eval-notebook</code> &nbsp;|&nbsp;
+    Artifacts: <code>notebooks/08_volnetx_v2_1_evaluation_and_promotion.{ipynb,pdf}</code> &nbsp;|&nbsp;
+    <span class="badge">ruff + pytest PASS</span>
+  </p>
+
+  <section>
+    <h2>1. Plain-English Summary</h2>
+    <p>
+      Ran the full hardened internal VolSense evaluation framework (<code>volsense_core.evaluation.evaluation.ModelEvaluator</code>, updated in PR #28) across all 130,104 out-of-sample rows per horizon (<code>2025-11-01</code> to <code>2026-12-07</code>, 490 active tickers) comparing Promoted <strong>VolNetX v2.1</strong>, Legacy <strong>VolNetX v1.0</strong>, <strong>Naive Persistence</strong>, and <strong>Legacy v507</strong>, and condensed all metrics, diagnostics, and plots into a reproducible executed Jupyter Notebook + 6-page PDF combo placed alongside notebooks <code>01</code>–<code>07</code>.
+    </p>
+  </section>
+
+  <section>
+    <h2>2. PR &amp; Verification Evidence</h2>
+    <table>
+      <thead>
+        <tr><th>Artifact / Check</th><th>Size / Result</th><th>Contents</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>notebooks/08_volnetx_v2_1_evaluation_and_promotion.ipynb</code></td><td><code>1.72 MiB</code></td><td>Executed Jupyter notebook with all embedded outputs &amp; 5 high-res diagnostic figures.</td></tr>
+        <tr><td><code>notebooks/08_volnetx_v2_1_evaluation_and_promotion.pdf</code></td><td><code>1.00 MiB</code></td><td>6-page executive PDF: promotion summary, multi-horizon bars, calibration scatter, residual + Q-Q diagnostics, monthly regime stability, and 16-sector + best/worst ticker plots.</td></tr>
+        <tr><td><code>scripts/generate_volnetx_eval_report.py</code></td><td>Reproducible</td><td>End-to-end generator using internal <code>ModelEvaluator</code>.</td></tr>
+        <tr><td><code>uv run ruff check . &amp;&amp; uv run pytest -q</code></td><td><span class="badge">PASS</span></td><td>0 lint errors; full test suite passing.</td></tr>
+      </tbody>
+    </table>
+    <p>
+      <strong>Key Internal <code>ModelEvaluator</code> Highlights (OOS <code>2025-11-01+</code>):</strong>
+      1d Durbin-Watson improved from <code>0.697</code> (<code>ACF_SumSq=1.050</code>) in Legacy <code>v1.0</code> to <code>2.065</code> (<code>ACF_SumSq=0.046</code>, near-ideal white noise) in Promoted <code>v2.1</code>; TickerMean R² improved from <code>0.804/0.550/0.168</code> to <code>0.922/0.629/0.212</code>; pooled Mean RMSE dropped <code>-14.1%</code> and Mean QLIKE dropped <code>-24.6%</code>.
+    </p>
+  </section>
+
+  <section>
+    <h2>3. Concept Reference Guide</h2>
+    <ul>
+      <li><strong>Durbin-Watson (DW) Statistic:</strong> Tests lag-1 serial correlation of forecast residuals (range <code>0–4</code>; <code>2.0</code> indicates zero autocorrelation). Jump from <code>0.697</code> to <code>2.065</code> confirms the residual log-vol anchor removed persistent level-drift errors.</li>
+      <li><strong>Pooled vs. TickerMean Metrics:</strong> <code>ModelEvaluator.summarize()</code> reports both pooled (sample-weighted) and per-ticker unweighted averages so cross-sectional high-vol outliers cannot mask low-vol bond/FX regressions.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Manual Reproduction Command</h2>
+    <pre><code>uv run python scripts/generate_volnetx_eval_report.py && open notebooks/08_volnetx_v2_1_evaluation_and_promotion.pdf</code></pre>
+  </section>
+</main>
+</body>
+</html>

@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 import torch
 
+MIN_STD_FLOOR: float = 1e-6
+
 
 class TorchStandardScaler:
     """Minimal sklearn-like scaler implemented with PyTorch tensors.
@@ -53,7 +55,8 @@ class TorchStandardScaler:
         if Xt.ndim == 1:
             Xt = Xt.unsqueeze(-1)
         self.mean_ = Xt.mean(dim=0, keepdim=True).detach().cpu()
-        self.std_ = Xt.std(dim=0, keepdim=True, unbiased=False).detach().cpu()
+        raw_std = Xt.std(dim=0, keepdim=True, unbiased=False).detach().cpu()
+        self.std_ = torch.where(raw_std < MIN_STD_FLOOR, torch.ones_like(raw_std), raw_std)
         return self
 
     def transform(self, X: Any) -> np.ndarray:
@@ -71,7 +74,8 @@ class TorchStandardScaler:
             )
         mean = self.mean_.to(Xt.device)
         std = self.std_.to(Xt.device)
-        out = (Xt - mean) / (std + 1e-8)
+        safe_std = torch.where(std < MIN_STD_FLOOR, torch.ones_like(std), std)
+        out = (Xt - mean) / safe_std
         arr = out.detach().cpu().numpy()
         return arr.squeeze(-1) if was_1d else arr
 
@@ -95,7 +99,8 @@ class TorchStandardScaler:
             )
         mean = self.mean_.to(Xt.device)
         std = self.std_.to(Xt.device)
-        out = Xt * (std + 1e-8) + mean
+        safe_std = torch.where(std < MIN_STD_FLOOR, torch.ones_like(std), std)
+        out = Xt * safe_std + mean
         arr = out.detach().cpu().numpy()
         return arr.squeeze(-1) if was_1d else arr
 

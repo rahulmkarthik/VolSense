@@ -13,7 +13,11 @@ from volsense_core.utils.checkpoint_utils import load_meta
 from volsense_inference.analytics import Analytics
 from volsense_inference.forecast_engine import Forecast
 from volsense_inference.model_loader import discover_models, resolve_models_dir
-from volsense_inference.persistence import DailyCacheManager, get_daily_cache
+from volsense_inference.persistence import (
+    DailyCacheManager,
+    compute_checkpoint_fingerprint,
+    get_daily_cache,
+)
 from volsense_inference.schemas import (
     RealizedVolPoint,
     SignalRecord,
@@ -47,7 +51,7 @@ class VolSenseService:
         checkpoints_dir: str | Path | None = None,
         cache_dir: str | Path | None = None,
         device: str = "auto",
-        lookback_days: int = 200,
+        lookback_days: int = 240,
     ) -> None:
         self.checkpoints_dir = checkpoints_dir
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
@@ -59,13 +63,12 @@ class VolSenseService:
         return discover_models(self.checkpoints_dir)
 
     def get_universe_tickers(self, model_version: str = "volnetx") -> list[str]:
-        """Return sorted universe tickers for ``model_version``."""
-        try:
-            return sorted(get_sector_map(model_version).keys())
-        except ValueError:
-            pass
+        """Return sorted universe tickers for ``model_version``.
 
-        # Fallback to checkpoint metadata ticker_to_id for custom version names
+        Prefers the checkpoint's ``meta['ticker_to_id']`` so inference never requests
+        delisted or untrained tickers outside the model's embedding table, falling back
+        to ``get_sector_map()`` only when metadata is absent.
+        """
         try:
             models_dir = resolve_models_dir(self.checkpoints_dir)
             meta = load_meta(model_version, checkpoints_dir=str(models_dir))
@@ -74,10 +77,22 @@ class VolSenseService:
                 return sorted(t2i.keys())
         except Exception:
             pass
-        return sorted(get_sector_map("v507").keys())
+
+        try:
+            return sorted(get_sector_map(model_version).keys())
+        except ValueError:
+            return sorted(get_sector_map("v507").keys())
 
     def _get_cache(self, model_version: str) -> DailyCacheManager:
-        return get_daily_cache(model_version=model_version, cache_dir=self.cache_dir)
+        ckpt_hash = compute_checkpoint_fingerprint(
+            model_version=model_version,
+            checkpoints_dir=self.checkpoints_dir,
+        )
+        return get_daily_cache(
+            model_version=model_version,
+            cache_dir=self.cache_dir,
+            ckpt_hash=ckpt_hash,
+        )
 
     def load_cached_snapshot(self, model_version: str = "volnetx") -> UniverseSnapshot | None:
         """Load today's cached :class:`UniverseSnapshot` for ``model_version`` if available."""

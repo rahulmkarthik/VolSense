@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import fields as dataclass_fields
 
 import numpy as np
 import pandas as pd
@@ -249,41 +250,17 @@ class VolSenseForecaster:
         # -------------------------------
         if self.method == "volnetx":
             print("🧠 Training VolNetX Hybrid Model...")
-            horizons = self.kwargs.get("horizons", [1, 5, 10])
-            default_weights = self.kwargs.get("loss_horizon_weights", None)
-            cfg = VolNetXConfig(
-                window=self.kwargs.get("window", 65),
-                horizons=list(horizons) if isinstance(horizons, (list, tuple)) else [int(horizons)],
-                input_size=self.kwargs.get("input_size", 16),
-                hidden_dim=self.kwargs.get("hidden_dim", 160),
-                emb_dim=self.kwargs.get("emb_dim", 16),
-                num_layers=self.kwargs.get("num_layers", 2),
-                dropout=self.kwargs.get("dropout", 0.2),
-                feat_dropout=self.kwargs.get("feat_dropout", 0.0),
-                lr=self.kwargs.get("lr", 5e-4),
-                epochs=self.kwargs.get("epochs", 20),
-                batch_size=self.kwargs.get("batch_size", 64),
-                device=self.device,
-                seed=self.kwargs.get("seed", None),
-                use_transformer=self.kwargs.get("use_transformer", True),
-                use_ticker_embedding=self.kwargs.get("use_ticker_embedding", True),
-                use_feature_attention=self.kwargs.get("use_feature_attention", True),
-                separate_heads=self.kwargs.get("separate_heads", True),
-                use_layernorm=self.kwargs.get("use_layernorm", True),
-                val_mode=self.kwargs.get("val_mode", "causal"),
-                val_start=self.kwargs.get("val_start", None),
-                val_end=self.kwargs.get("val_end", None),
-                embargo_days=self.kwargs.get("embargo_days", 0),
-                target_col=self.kwargs.get("target_col", "realized_vol_log"),
-                loss_horizon_weights=default_weights,
-                loss_type=self.kwargs.get("loss_type", "mse"),
-                cosine_schedule=self.kwargs.get("cosine_schedule", False),
-                grad_clip=self.kwargs.get("grad_clip", 0.5),
-                weight_decay=self.kwargs.get("weight_decay", 1e-4),
-                patience=self.kwargs.get("patience", 5),
-                early_stop=self.kwargs.get("early_stop", True),
-                extra_features=extra_feats,
-            )
+            valid_fields = {f.name for f in dataclass_fields(VolNetXConfig)}
+            cfg_kwargs: dict[str, object] = {"device": self.device}
+            for k, v in self.kwargs.items():
+                if k in valid_fields and v is not None:
+                    cfg_kwargs[k] = v
+            if "horizons" in cfg_kwargs:
+                h_val = cfg_kwargs["horizons"]
+                cfg_kwargs["horizons"] = (
+                    list(h_val) if isinstance(h_val, (list, tuple)) else [int(h_val)]
+                )
+            cfg = VolNetXConfig(**cfg_kwargs)
             self.cfg = cfg
 
             if extra_feats is not None:
@@ -309,6 +286,7 @@ class VolSenseForecaster:
 
             print("   ↳ Starting training loop...")
             self.model = train_volnetx(cfg, train_loader, val_loader, n_tickers=len(t2i))
+            self.hist = getattr(self.model, "training_history_", [])
 
             if self.kwargs.get("global_ckpt_path"):
                 ckpt_path = self.kwargs["global_ckpt_path"]
@@ -373,18 +351,29 @@ class VolSenseForecaster:
             if len(windows) == 0:
                 continue
 
-            x_batch = torch.tensor(windows, dtype=torch.float32, device=self.device)
-            t_batch = torch.full(
-                (len(windows),), ticker_id, dtype=torch.long, device=self.device
-            )
-
+            pred_chunks: list[np.ndarray] = []
+            chunk_size = 512
             with torch.no_grad():
-                preds_batch = self.model(t_batch, x_batch).detach().cpu().numpy()
-
-            if preds_batch.ndim == 1:
-                preds_batch = preds_batch[:, None]
+                for start_i in range(0, len(windows), chunk_size):
+                    end_i = min(start_i + chunk_size, len(windows))
+                    x_batch = torch.from_numpy(windows[start_i:end_i]).to(self.device)
+                    t_batch = torch.full(
+                        (end_i - start_i,), ticker_id, dtype=torch.long, device=self.device
+                    )
+                    out = self.model(t_batch, x_batch).detach().cpu().numpy()
+                    if out.ndim == 1:
+                        out = out[:, None]
+                    pred_chunks.append(out)
+            preds_batch = np.vstack(pred_chunks)
 
             target_name = str(getattr(self.cfg, "target_col", "realized_vol_log")).lower()
+            target_mode = str(getattr(self.cfg, "target_mode", "level")).strip().lower()
+            if target_mode == "residual_log":
+                rv_anchor = np.log(
+                    np.maximum(df_t["realized_vol"].to_numpy(dtype=np.float64)[asof_indices], 0.0)
+                    + 1e-6
+                )
+                preds_batch = preds_batch + rv_anchor[:, None]
             preds_realized = np.exp(preds_batch) if "log" in target_name else preds_batch
             window_dates = df_t["date"].to_numpy()[asof_indices]
             realized_matrix = np.column_stack(
@@ -528,7 +517,10 @@ class VolSenseForecaster:
         else:
             arch_type = model_class
 
-        version_tag = f"{arch_type}_{version}"
+        if version == arch_type or version.startswith(f"{arch_type}_"):
+            version_tag = version
+        else:
+            version_tag = f"{arch_type}_{version}"
 
         if arch_type in ("globalvolforecaster", "volnetx"):
             extra_feats = list(getattr(self.cfg, "extra_features", None) or [])

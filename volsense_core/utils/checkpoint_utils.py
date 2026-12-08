@@ -62,6 +62,13 @@ def build_meta_from_model(
     if window_val is None and cfg is not None:
         window_val = getattr(cfg, "window", None)
 
+    vol_window_val = None
+    if cfg is not None:
+        if isinstance(cfg, dict):
+            vol_window_val = cfg.get("vol_window") or (cfg.get("config") or {}).get("vol_window")
+        else:
+            vol_window_val = getattr(cfg, "vol_window", None)
+
     meta: dict[str, Any] = {
         "arch": name,
         "module_path": module_path,
@@ -72,6 +79,10 @@ def build_meta_from_model(
     }
     if window_val is not None:
         meta["window"] = int(window_val)
+    if vol_window_val is not None:
+        meta["vol_window"] = int(vol_window_val)
+    elif name.lower().startswith("volnet"):
+        meta["vol_window"] = 15
 
     # Inspect constructor and extract matching attributes
     sig = inspect.signature(model.__init__)
@@ -158,7 +169,8 @@ def build_meta_from_model(
 
     meta["arch_params"] = _to_json_safe(arch_params)
 
-    # Minimal JSON-safe config extraction
+    # Full resolved JSON-safe config & provenance extraction
+    is_volnetx = name.lower().startswith("volnet")
     target_col = None
     if cfg is not None:
         if isinstance(cfg, dict):
@@ -174,11 +186,49 @@ def build_meta_from_model(
     config_meta: dict[str, Any] = {}
     if target_col is not None:
         config_meta["target_col"] = target_col
-    if cfg is not None and not isinstance(cfg, dict):
-        if hasattr(cfg, "y_mean"):
+    if "vol_window" in meta:
+        config_meta["vol_window"] = int(meta["vol_window"])
+
+    provenance_keys = (
+        "window",
+        "horizons",
+        "target_mode",
+        "val_mode",
+        "val_start",
+        "val_end",
+        "embargo_days",
+        "min_train_rows",
+        "stride",
+        "val_stride",
+        "batch_size",
+        "epochs",
+        "patience",
+        "early_stop",
+        "lr",
+        "weight_decay",
+        "grad_clip",
+        "loss_type",
+        "loss_horizon_weights",
+        "cosine_schedule",
+        "seed",
+        "device",
+    )
+    if cfg is not None:
+        for key in provenance_keys:
+            val = cfg.get(key) if isinstance(cfg, dict) else getattr(cfg, key, None)
+            if val is not None:
+                config_meta[key] = _to_json_safe(val)
+
+    # Never write y_mean / y_std for VolNetX (predict_single treats them as standardized targets)
+    if not is_volnetx and cfg is not None and not isinstance(cfg, dict):
+        if hasattr(cfg, "y_mean") and cfg.y_mean is not None:
             config_meta["y_mean"] = float(cfg.y_mean)
-        if hasattr(cfg, "y_std"):
+        if hasattr(cfg, "y_std") and cfg.y_std is not None:
             config_meta["y_std"] = float(cfg.y_std)
+
+    best_val_metrics = getattr(model, "best_val_metrics_", None)
+    if isinstance(best_val_metrics, dict) and best_val_metrics:
+        config_meta["best_val_metrics"] = _to_json_safe(best_val_metrics)
 
     meta["config"] = config_meta
     return meta

@@ -6,6 +6,7 @@ history alongside predictions and signals so cached loads preserve full UI analy
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -77,6 +78,38 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def compute_checkpoint_fingerprint(
+    model_version: str,
+    checkpoints_dir: str | Path | None = None,
+) -> str | None:
+    """Compute an 8-char SHA-256 fingerprint of ``<model_version>.meta.json`` (and ``.pth``).
+
+    Returns ``None`` if the checkpoint files cannot be resolved on disk.
+    """
+    try:
+        from volsense_inference.model_loader import resolve_models_dir
+
+        models_dir = resolve_models_dir(checkpoints_dir)
+    except Exception:
+        return None
+
+    candidates = [
+        models_dir / f"{model_version}.meta.json",
+        models_dir / f"{model_version}.pth",
+    ]
+    existing = [p for p in candidates if p.is_file()]
+    if not existing:
+        return None
+
+    hasher = hashlib.sha256()
+    for path in existing:
+        hasher.update(path.name.encode("utf-8"))
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 16), b""):
+                hasher.update(chunk)
+    return hasher.hexdigest()[:8]
+
+
 class DailyCacheManager:
     """Manages daily atomic JSON cache files for VolSense forecasts, signals, and history."""
 
@@ -85,11 +118,23 @@ class DailyCacheManager:
         cache_dir: str | Path | None = None,
         model_version: str | None = None,
         today: str | None = None,
+        ckpt_hash: str | None = None,
+        checkpoints_dir: str | Path | None = None,
     ) -> None:
         self.today = today or date.today().isoformat()
         self.model_version = model_version
+        if ckpt_hash is None and model_version:
+            ckpt_hash = compute_checkpoint_fingerprint(
+                model_version=model_version,
+                checkpoints_dir=checkpoints_dir,
+            )
+        self.ckpt_hash = ckpt_hash
         self.cache_dir = Path(cache_dir) if cache_dir is not None else get_cache_dir()
-        if model_version:
+        if model_version and ckpt_hash:
+            safe_model = _sanitize_model_tag(model_version)
+            safe_hash = _sanitize_model_tag(ckpt_hash)
+            self.filename = f"vol_cache_{safe_model}_{safe_hash}_{self.today}.json"
+        elif model_version:
             safe_model = _sanitize_model_tag(model_version)
             self.filename = f"vol_cache_{safe_model}_{self.today}.json"
         else:
@@ -196,16 +241,24 @@ class DailyCacheManager:
         return ticker.upper() in self._cache
 
 
-_daily_caches: dict[tuple[str, str | None], DailyCacheManager] = {}
+_daily_caches: dict[tuple[str, str | None, str | None], DailyCacheManager] = {}
 
 
 def get_daily_cache(
     model_version: str | None = None,
     cache_dir: str | Path | None = None,
+    ckpt_hash: str | None = None,
+    checkpoints_dir: str | Path | None = None,
 ) -> DailyCacheManager:
     """Get or create today's :class:`DailyCacheManager` for the active cache dir and model."""
     resolved_dir = str((Path(cache_dir) if cache_dir is not None else get_cache_dir()).resolve())
-    key = (resolved_dir, model_version)
+    resolved_hash = ckpt_hash
+    if resolved_hash is None and model_version:
+        resolved_hash = compute_checkpoint_fingerprint(
+            model_version=model_version,
+            checkpoints_dir=checkpoints_dir,
+        )
+    key = (resolved_dir, model_version, resolved_hash)
     today_iso = date.today().isoformat()
     existing = _daily_caches.get(key)
     if existing is None or existing.today != today_iso:
@@ -213,6 +266,7 @@ def get_daily_cache(
             cache_dir=resolved_dir,
             model_version=model_version,
             today=today_iso,
+            ckpt_hash=resolved_hash,
         )
         _daily_caches[key] = existing
     else:
@@ -220,4 +274,9 @@ def get_daily_cache(
     return existing
 
 
-__all__ = ["DailyCacheManager", "get_cache_dir", "get_daily_cache"]
+__all__ = [
+    "DailyCacheManager",
+    "compute_checkpoint_fingerprint",
+    "get_cache_dir",
+    "get_daily_cache",
+]

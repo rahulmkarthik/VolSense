@@ -8,9 +8,41 @@ import numpy as np
 import pandas as pd
 
 from volsense_core.data.fetch import fetch_earnings_dates, fetch_macro_series
-from volsense_core.data.universe import get_ticker_type_map
+from volsense_core.data.universe import (
+    EARNINGS_ELIGIBLE_TICKERS,
+    get_ticker_type_map,
+    is_earnings_eligible,
+)
 
 EPS = 1e-6
+
+# Canonical 22 engineered extra features and 23 total ordered input features for VolNetX
+VOLNETX_22_EXTRA_FEATURES: tuple[str, ...] = (
+    "vol_10d",
+    "vol_20d",
+    "vol_60d",
+    "vol_3d",
+    "vol_vol",
+    "vol_ratio",
+    "vol_chg",
+    "abs_return",
+    "market_stress",
+    "vol_stress",
+    "rsi_14",
+    "macro_VIX",
+    "macro_CreditSpread",
+    "macro_Curve",
+    "macro_USD",
+    "event_earnings_heat",
+    "macro_Oil",
+    "macro_Rates",
+    "macro_BTC",
+    "return_sharpe_20d",
+    "skew_5d",
+    "skew_scaled_return",
+)
+
+VOLNETX_23_FEATURES: tuple[str, ...] = ("return", *VOLNETX_22_EXTRA_FEATURES)
 
 CORE_COLUMNS: tuple[str, ...] = (
     "date",
@@ -207,17 +239,28 @@ def add_rolling_features(df: pd.DataFrame, eps: float = EPS) -> pd.DataFrame:
     return df
 
 
-def add_market_features(df: pd.DataFrame, eps: float = EPS) -> pd.DataFrame:
-    """Add cross-sectional market stress and strictly per-ticker distribution/tech features."""
+def add_market_features(
+    df: pd.DataFrame,
+    eps: float = EPS,
+    include: Iterable[str] | None = None,
+) -> pd.DataFrame:
+    """Add cross-sectional market stress and strictly per-ticker distribution/tech features.
+
+    When ``include`` is provided, skips expensive optional features (such as ``vol_entropy``,
+    ``vol_skew_20d``, ``vol_kurt_20d``, ``macd_diff``) that are not requested.
+    """
     df = _ensure_sorted_by_ticker_date(df)
     if "ticker" not in df.columns:
         df["ticker"] = "UNK"
+
+    include_set = set(include) if include is not None else None
 
     # Cross-sectional market dispersion (intentionally aggregated across tickers by date)
     df["market_stress"] = df.groupby("date")["return"].transform("std")
 
     g = df.groupby("ticker", sort=False)
-    df["market_stress_1d_lag"] = g["market_stress"].shift(1)
+    if include_set is None or "market_stress_1d_lag" in include_set:
+        df["market_stress_1d_lag"] = g["market_stress"].shift(1)
 
     def _skew5(x: np.ndarray) -> float:
         if len(x) < 3:
@@ -227,26 +270,39 @@ def add_market_features(df: pd.DataFrame, eps: float = EPS) -> pd.DataFrame:
         return float(np.mean(((x - m) / sd) ** 3))
 
     # Per-ticker distribution & higher-order volatility features
-    df["skew_5d"] = g["return"].transform(
-        lambda s: s.rolling(5, min_periods=3).apply(_skew5, raw=True)
-    )
-    df["vol_skew_20d"] = g["realized_vol"].transform(lambda s: s.rolling(20).skew())
-    df["vol_kurt_20d"] = g["realized_vol"].transform(lambda s: s.rolling(20).kurt())
-    df["vol_entropy"] = g["realized_vol"].transform(
-        lambda s: s.rolling(20).apply(_vol_entropy, raw=True)
-    )
+    if (
+        include_set is None
+        or "skew_5d" in include_set
+        or "skew_scaled_return" in include_set
+    ):
+        df["skew_5d"] = g["return"].transform(
+            lambda s: s.rolling(5, min_periods=3).apply(_skew5, raw=True)
+        )
+    if include_set is None or "vol_skew_20d" in include_set:
+        df["vol_skew_20d"] = g["realized_vol"].transform(lambda s: s.rolling(20).skew())
+    if include_set is None or "vol_kurt_20d" in include_set:
+        df["vol_kurt_20d"] = g["realized_vol"].transform(lambda s: s.rolling(20).kurt())
+    if include_set is None or "vol_entropy" in include_set:
+        df["vol_entropy"] = g["realized_vol"].transform(
+            lambda s: s.rolling(20).apply(_vol_entropy, raw=True)
+        )
 
     # Row-wise absolute return moments
     df["abs_return"] = df["return"].abs()
-    df["ret_sq"] = df["return"] ** 2
+    if include_set is None or "ret_sq" in include_set:
+        df["ret_sq"] = df["return"] ** 2
 
     # Per-ticker technical indicators
-    df["rsi_14"] = g["return"].transform(_rsi_14)
-    df["macd_diff"] = g["return"].transform(_macd_diff)
+    if include_set is None or "rsi_14" in include_set:
+        df["rsi_14"] = g["return"].transform(_rsi_14)
+    if include_set is None or "macd_diff" in include_set:
+        df["macd_diff"] = g["return"].transform(_macd_diff)
 
     # Interactive features
-    df["vol_stress"] = df["vol_ratio"] * df["market_stress"]
-    df["skew_scaled_return"] = df["abs_return"] * df["skew_5d"]
+    if include_set is None or "vol_stress" in include_set:
+        df["vol_stress"] = df["vol_ratio"] * df["market_stress"]
+    if include_set is None or "skew_scaled_return" in include_set:
+        df["skew_scaled_return"] = df["abs_return"] * df["skew_5d"]
 
     # Clean up extreme values on numeric feature columns (preserve core target NaNs)
     num_cols = [
@@ -379,6 +435,11 @@ def add_earnings_heat(df: pd.DataFrame, earnings_df: pd.DataFrame | None) -> pd.
     merged[days_col] = merged[days_col].fillna(999)
     merged["event_earnings_heat"] = 1.0 / (merged[days_col] + 1.0)
     merged.loc[merged[days_col] > 60, "event_earnings_heat"] = 0.0
+    # Shared eligibility guard: zero out non-equity tickers (ETFs, commodities, crypto, bonds, FX)
+    eligible_mask = merged["ticker"].astype(str).str.upper().str.strip().isin(
+        EARNINGS_ELIGIBLE_TICKERS
+    )
+    merged.loc[~eligible_mask, "event_earnings_heat"] = 0.0
     merged = merged.drop(columns=[next_col, days_col])
 
     if not invalid_df.empty:
@@ -420,7 +481,7 @@ def build_features(
 
     df = compute_base_features(df)
     df = add_rolling_features(df)
-    df = add_market_features(df)
+    df = add_market_features(df, include=requested if include is not None else None)
     df = add_calendar_features(df)
     df = add_ticker_type_column(df, version="v507")
 
@@ -431,12 +492,16 @@ def build_features(
         if df.empty or df["date"].isna().all():
             df["event_earnings_heat"] = 0.0
         else:
-            tickers = df["ticker"].unique().tolist()
-            start_date = str(df["date"].min().date())
-            end_date = str((df["date"].max() + pd.Timedelta(days=90)).date())
-
-            earnings_df = fetch_earnings_dates(tickers, start_date, end_date)
-            df = add_earnings_heat(df, earnings_df)
+            eligible_tickers = [
+                t for t in df["ticker"].unique().tolist() if is_earnings_eligible(str(t))
+            ]
+            if eligible_tickers:
+                start_date = str(df["date"].min().date())
+                end_date = str((df["date"].max() + pd.Timedelta(days=90)).date())
+                earnings_df = fetch_earnings_dates(eligible_tickers, start_date, end_date)
+                df = add_earnings_heat(df, earnings_df)
+            else:
+                df["event_earnings_heat"] = 0.0
 
         requested.extend(["event_earnings_heat", "ticker_type"])
 

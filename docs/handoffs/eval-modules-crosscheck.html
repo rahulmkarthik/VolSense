@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VolSense Baked-In Evaluation Modules — Audit &amp; Crosscheck Handoff</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+    --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --border: #334155;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+      --accent: #0284c7; --ok: #16a34a; --warn: #d97706; --err: #dc2626; --border: #e2e8f0;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1, h2, h3 { line-height: 1.25; }
+  h1 { font-size: 1.85rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-top: 0; margin-bottom: 1.75rem; }
+  section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.4rem 1.6rem; margin-bottom: 1.4rem;
+  }
+  h2 { margin-top: 0; font-size: 1.25rem; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }
+  table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.91rem; }
+  th, td { border: 1px solid var(--border); padding: 0.5rem 0.65rem; text-align: left; vertical-align: top; }
+  th { background: rgba(56, 189, 248, 0.08); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.87em; }
+  pre {
+    background: #020617; color: #e2e8f0; padding: 0.9rem 1rem; border-radius: 8px;
+    overflow-x: auto; border: 1px solid var(--border);
+  }
+  .badge {
+    display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 600;
+  }
+  .badge-ok { background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+  .badge-warn { background: rgba(251, 191, 36, 0.16); color: var(--warn); }
+  .badge-err { background: rgba(248, 113, 113, 0.16); color: var(--err); }
+  ul { padding-left: 1.25rem; }
+  li { margin-bottom: 0.45rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VolSense Baked-In Evaluation Modules — Audit &amp; Crosscheck</h1>
+  <p class="subtitle">
+    Scope: <code>volsense_core/evaluation/{metrics,evaluation,feature_selection}.py</code> vs. Retraining Selection &amp; Promotion Pipeline
+  </p>
+
+  <section>
+    <h2>1. Plain-English Summary: Are the Baked-In Eval Modules Used for Retraining?</h2>
+    <p>
+      <strong>Short answer: No — not yet.</strong> During Phase 3/4/5 retraining, checkpoint selection and promotion are driven by:
+    </p>
+    <ul>
+      <li><code>volsense_core/models/volnetx.py:train_volnetx()</code> (inline pooled realized-vol <code>ValMeanRMSE</code> + <code>QLIKE</code> on the full <code>stride=1</code> validation set), and</li>
+      <li><code>scripts/evaluate_volnetx_ablation.py</code> (pooled per-horizon RMSE, MAE, MAPE, R², Corr, QLIKE, Direction AUC-ROC, Log Bias, serve-time max <code>|z-score|</code>, sector breakdown, and aligned Persistence baseline).</li>
+    </ul>
+    <p>
+      The baked-in package <code>volsense_core/evaluation/</code> is currently <strong>decoupled</strong> from the VolNetX training/promotion pipeline and has several concrete accuracy, leakage, and modularity gaps documented below that should be audited and consolidated in a dedicated cleanup PR.
+    </p>
+  </section>
+
+  <section>
+    <h2>2. Module-by-Module Audit of <code>volsense_core/evaluation/</code></h2>
+    <table>
+      <thead>
+        <tr><th>Module</th><th>What It Computes</th><th>Verified Issues &amp; Gaps to Crosscheck</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>volsense_core/evaluation/metrics.py</code></td>
+          <td><code>rmse</code>, <code>mae</code>, <code>mape</code>, <code>r2_score</code>, <code>acf_sum_k10</code>, <code>rolling_garch_forecast</code>, <code>evaluate_forecasts</code>.</td>
+          <td>
+            <span class="badge badge-warn">Missing Core Vol Metrics</span> No <code>qlike()</code>, <code>direction_auc()</code>, <code>log_bias()</code>, or <code>persistence</code> helper (forcing <code>scripts/evaluate_volnetx_ablation.py</code> to duplicate metrics).<br/>
+            <span class="badge badge-warn">Edge Cases</span> No finite/NaN mask before aggregation; <code>r2_score()</code> divides by <code>ss_tot + 1e-8</code> (returns <code>~-1e8</code> instead of <code>NaN</code> on constant targets); <code>mape()</code> uses <code>y_true + 1e-8</code> rather than <code>max(|y_true|, 1e-8)</code>.
+          </td>
+        </tr>
+        <tr>
+          <td><code>volsense_core/evaluation/evaluation.py</code><br/>(<code>ModelEvaluator</code>)</td>
+          <td>Per-ticker × horizon <code>RMSE</code>, <code>MAE</code>, <code>MAPE</code>, <code>R2</code>, <code>Corr</code>, <code>DW</code>, <code>ACF_SumSq</code>, <code>summarize()</code>, <code>regime_summary()</code>, diagnostic plots.</td>
+          <td>
+            <span class="badge badge-err">Bug: Unsorted Time-Series Diagnostics</span> <code>compute_metrics()</code> computes <code>durbin_watson(resid)</code> and <code>acf_sum_k10(resid)</code> without sorting <code>g</code> by <code>asof_date</code>/<code>date</code> first.<br/>
+            <span class="badge badge-warn">Residual Sign Flip</span> <code>compute_metrics()</code> uses <code>y_true - y_pred</code> (L59), whereas <code>plot_residual_distribution()</code> (L173) and <code>plot_qq()</code> (L184) use <code>forecast_vol - realized_vol</code>.<br/>
+            <span class="badge badge-warn">Aggregation Semantics</span> <code>summarize()</code> computes unweighted <em>mean of per-ticker RMSE/R²</em> (which is strictly &le; pooled RMSE by Jensen's inequality) and omits QLIKE, Dir-AUC, and pooled totals.<br/>
+            <span class="badge badge-warn">Import Hygiene</span> Top-level <code>matplotlib</code> / <code>seaborn</code> imports run even in headless metric-only paths.
+          </td>
+        </tr>
+        <tr>
+          <td><code>volsense_core/evaluation/feature_selection.py</code></td>
+          <td><code>compute_feature_correlations</code>, <code>compute_mutual_information</code>, <code>perform_recursive_feature_elimination</code>, <code>model_feature_importance</code>, <code>rank_features</code>.</td>
+          <td>
+            <span class="badge badge-err">Target Leakage Risk</span> Drops only <code>["date", "ticker", target_col]</code>; when <code>target_col="realized_vol_log"</code>, <code>realized_vol</code> remains as a feature (direct 1:1 target leak!).<br/>
+            <span class="badge badge-err">Schema Crash</span> Non-numeric columns (e.g. <code>ticker_type</code>) or NaNs crash <code>corr()</code>, <code>mutual_info_regression()</code>, <code>RidgeCV</code>, and <code>RandomForestRegressor</code>.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. Recommended Modularity &amp; Consolidation Blueprint</h2>
+    <ul>
+      <li><strong>Single Source of Truth in <code>volsense_core/evaluation/metrics.py</code>:</strong> Add <code>qlike()</code>, <code>direction_auc()</code>, <code>log_bias()</code>, and a finite-safe <code>compute_horizon_metrics()</code> directly to <code>metrics.py</code>; guard constant-target <code>r2_score()</code> (return <code>NaN</code> when <code>ss_tot == 0</code>).</li>
+      <li><strong>Fix <code>ModelEvaluator</code> (<code>evaluation.py</code>):</strong> Sort by <code>asof_date</code>/<code>date</code> before DW/ACF, unify residual sign convention (<code>y_pred - y_true</code> everywhere), add QLIKE + Direction AUC + both <em>pooled</em> and <em>ticker-averaged</em> summary rows, and lazy-import <code>matplotlib</code>/<code>seaborn</code> inside plot methods.</li>
+      <li><strong>Harden <code>feature_selection.py</code>:</strong> Exclude all protected target columns (<code>realized_vol</code>, <code>realized_vol_log</code>) and non-numeric columns automatically, and drop/sanitize non-finite rows before fitting selectors.</li>
+      <li><strong>Wire <code>scripts/evaluate_volnetx_ablation.py</code> to <code>volsense_core.evaluation.metrics</code>:</strong> Eliminate duplicated metric math so training scripts, promotion gates, and library consumers execute the exact same tested functions.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Copy-Pasteable Crosscheck Command</h2>
+    <p>Runs an automated Python crosscheck against all three baked-in <code>volsense_core/evaluation/</code> modules (testing exact math vs. NumPy/SciPy, unsorted DW/ACF sensitivity, pooled vs. per-ticker RMSE divergence, constant-target R² behavior, and <code>feature_selection.py</code> target-leak/non-numeric guards) alongside existing evaluation tests:</p>
+    <pre><code>uv run python -c "import inspect, numpy as np, pandas as pd; from volsense_core.evaluation import metrics as m, evaluation as ev, feature_selection as fs; y=np.array([0.2,0.3,0.4,0.5]); p=np.array([0.22,0.28,0.45,0.48]); print('metrics:', {k: round(v,6) for k,v in m.evaluate_forecast(y,p).items()}); print('r2_const_target:', m.r2_score([0.2,0.2,0.2],[0.25,0.25,0.25])); print('metrics_has_qlike:', hasattr(m,'qlike'), 'has_dir_auc:', hasattr(m,'direction_auc')); df=pd.DataFrame({'asof_date':pd.bdate_range('2024-01-01',periods=10),'date':pd.bdate_range('2024-01-02',periods=10),'ticker':['A']*5+['B']*5,'horizon':[1]*10,'realized_vol':[0.1,0.12,0.11,0.13,0.12,0.5,0.6,0.55,0.7,0.65],'forecast_vol':[0.11,0.11,0.12,0.12,0.13,0.45,0.55,0.6,0.62,0.7],'model':['test']*10}); me=ev.ModelEvaluator(df,'test'); me.compute_metrics(); s=me.summarize(); print('pooled_rmse:', round(m.rmse(df['realized_vol'],df['forecast_vol']),6), 'mean_ticker_rmse:', round(float(s['RMSE'].iloc[0]),6)); fs_df=pd.DataFrame({'date':pd.bdate_range('2024-01-01',periods=20),'ticker':['A']*20,'realized_vol':np.linspace(0.1,0.3,20),'realized_vol_log':np.log(np.linspace(0.1,0.3,20)),'vol_3d':np.linspace(0.1,0.3,20)}); sel,_,_=fs.compute_feature_correlations(fs_df,target_col='realized_vol_log'); print('feature_selection_leaks_realized_vol:', 'realized_vol' in sel)" && uv run pytest -v tests/test_training_and_checkpoints.py -k "eval or garch"</code></pre>
+  </section>
+</main>
+</body>
+</html>

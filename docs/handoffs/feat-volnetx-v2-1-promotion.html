@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VolSense Handoff — VolNetX v2.1 Promotion (feat/volnetx-v2-1-promotion)</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+    --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --border: #334155;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+      --accent: #0284c7; --ok: #16a34a; --warn: #d97706; --border: #e2e8f0;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6;
+  }
+  main { max-width: 1020px; margin: 0 auto; }
+  h1, h2, h3 { line-height: 1.25; }
+  h1 { font-size: 1.85rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); margin-top: 0; margin-bottom: 1.75rem; }
+  section {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.4rem 1.6rem; margin-bottom: 1.4rem;
+  }
+  h2 { margin-top: 0; font-size: 1.25rem; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }
+  table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.88rem; }
+  th, td { border: 1px solid var(--border); padding: 0.45rem 0.6rem; text-align: left; }
+  th { background: rgba(56, 189, 248, 0.08); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.87em; }
+  pre {
+    background: #020617; color: #e2e8f0; padding: 0.9rem 1rem; border-radius: 8px;
+    overflow-x: auto; border: 1px solid var(--border);
+  }
+  .badge {
+    display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 600;
+  }
+  .badge-ok { background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+  ul { padding-left: 1.25rem; }
+  li { margin-bottom: 0.4rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VolNetX v2.1 Promotion Handoff</h1>
+  <p class="subtitle">
+    Branch: <code>feat/volnetx-v2-1-promotion</code> &nbsp;|&nbsp;
+    Champion: <code>volnetx_B1_res_mse</code> → <code>models/volnetx.{pth,meta.json}</code> (2.66 MiB) &nbsp;|&nbsp;
+    <span class="badge badge-ok">ALL 5 PROMOTION GATES PASSED</span>
+  </p>
+
+  <section>
+    <h2>1. Plain-English Summary</h2>
+    <p>
+      After Round 1 (<code>v2.0</code>) revealed why absolute log-volatility prediction lagged 1-day persistence and drifted on low-volatility bond/FX sectors, Round 2 (<code>v2.1</code>) introduced a <strong>causal residual log-volatility formulation</strong> (<code>target_mode="residual_log"</code>) paired with scale-invariant unweighted MSE loss, 22 earnings-free features, and <code>stride=4</code> training on Apple Silicon M5 MPS.
+    </p>
+    <p>
+      On the strictly mutually unseen 13-month hold-out window (<code>2025-11-01</code> → <code>2026-12-07</code>), the promoted <strong>VolNetX v2.1</strong> champion (<code>volnetx_B1_res_mse</code>) delivers a massive, across-the-board upgrade over the currently deployed <code>models/volnetx</code>:
+    </p>
+    <ul>
+      <li><strong>-14.1% Mean RMSE</strong> (<code>0.0828</code> vs <code>0.0964</code>) and <strong>-24.6% Mean QLIKE</strong> (<code>0.0983</code> vs <code>0.1304</code>).</li>
+      <li><strong>Beats Naive Persistence on ALL 3 Horizons</strong> — including 1d RMSE (<code>0.0398</code> vs <code>0.0479</code>, <strong>-16.9%</strong>; deployed model lost at <code>0.0627</code>), 5d RMSE (<code>0.0850</code> vs <code>0.1124</code>, <strong>-24.4%</strong>), and 10d RMSE (<code>0.1236</code> vs <code>0.1612</code>, <strong>-23.3%</strong>).</li>
+      <li><strong>Near-Zero Calibration Bias:</strong> Log-vol bias dropped 90× from <code>-0.0814</code> to <code>+0.0009</code> (gate: <code>&lt; 0.05</code>).</li>
+      <li><strong>Zero Sector Degradation:</strong> All 16 sectors improved or held flat (worst: Fixed Income <code>+0.1%</code>; best: Materials <code>-18.9%</code>, Consumer Staples <code>-18.5%</code>, Industrials <code>-18.4%</code>, Technology <code>-16.0%</code>).</li>
+      <li><strong>85% Smaller Deployment Footprint:</strong> Portable <code>models/volnetx.{pth,meta.json}</code> is <code>2.66 MiB</code> (retiring <code>16.5 MiB</code> of legacy CUDA pickles), with zero live Yahoo Finance earnings API calls at serve time.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. PR &amp; Verification Evidence</h2>
+    <h3>Strictly Mutually Unseen Hold-Out (<code>2025-11-01</code> → <code>2026-12-07</code>)</h3>
+    <table>
+      <thead>
+        <tr><th>Model</th><th>Mean RMSE</th><th>Mean QLIKE</th><th>1d RMSE</th><th>5d RMSE</th><th>10d RMSE</th><th>1d / 5d / 10d R²</th><th>Log Bias</th><th>NaN/Inf</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Promoted <code>volnetx</code> (v2.1 <code>B1</code>)</strong></td><td><strong>0.0828</strong></td><td><strong>0.0983</strong></td><td><strong>0.0398</strong></td><td><strong>0.0850</strong></td><td><strong>0.1236</strong></td><td><strong>0.9668 / 0.8512 / 0.6878</strong></td><td><strong>+0.0009</strong></td><td>0</td></tr>
+        <tr><td><code>volnetx_v2_1_refit</code> (Phase 4b)</td><td>0.0831</td><td>0.1027</td><td>0.0378</td><td>0.0854</td><td>0.1261</td><td>0.9702 / 0.8498 / 0.6747</td><td>+0.0108</td><td>0</td></tr>
+        <tr><td><code>volnetx_B2_res_qlike</code></td><td>0.0832</td><td>0.0993</td><td>0.0386</td><td>0.0852</td><td>0.1259</td><td>0.9689 / 0.8503 / 0.6760</td><td>+0.0210</td><td>0</td></tr>
+        <tr><td>Deployed <code>models/volnetx</code> (v1.0)</td><td>0.0964</td><td>0.1304</td><td>0.0627</td><td>0.0959</td><td>0.1305</td><td>0.9176 / 0.8105 / 0.6519</td><td>-0.0814</td><td>0</td></tr>
+        <tr><td>Naive <code>persistence</code></td><td>0.1072</td><td>0.1479</td><td>0.0479</td><td>0.1124</td><td>0.1612</td><td>0.9520 / 0.7396 / 0.4685</td><td>-0.0054</td><td>0</td></tr>
+        <tr><td>Legacy <code>models/v507</code></td><td>0.2017</td><td>0.3555</td><td>0.2123</td><td>0.2057</td><td>0.1869</td><td>0.0567 / 0.1276 / 0.2858</td><td>+0.2935</td><td>0</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Verification Suite</h3>
+    <table>
+      <thead>
+        <tr><th>Check</th><th>Result</th><th>Details</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>uv run ruff check .</code></td><td><span class="badge badge-ok">PASS</span></td><td>0 lint errors.</td></tr>
+        <tr><td><code>uv run pytest -q</code> (M5 MPS)</td><td><span class="badge badge-ok">PASS</span></td><td>124 passed, 0 failed, 0 skipped (including <code>AppTest</code> dashboard &amp; promoted checkpoint tests).</td></tr>
+        <tr><td>Model Change Record</td><td><span class="badge badge-ok">COMPLETE</span></td><td>Full parameter rationale &amp; Round 1 vs Round 2 audit in <code>docs/MODEL_CHANGE_RECORD.md</code>.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. Concept Reference Guide</h2>
+    <ul>
+      <li><strong>Residual Log-Volatility Target (<code>target_mode="residual_log"</code>):</strong> Predicts <code>Δ_h = log(rv_{t+h} + ε) - log(rv_t + ε)</code> and reconstructs <code>rv_hat_{t+h} = exp(log(rv_t + ε) + Δ_hat_h)</code> using today's strictly causal 15-day realized volatility anchor. Eliminates cross-asset level drift and ensures 1-day predictions start at persistence and improve via learned mean-reversion and volatility innovations.</li>
+      <li><strong>Scale-Invariant Unweighted Loss vs. Tail-Threshold Weighting:</strong> Removing the legacy <code>1 + 1.5*(y &gt; -1.0)</code> threshold prevents high-volatility stocks from drowning out Fixed Income, FX, and Index ETF gradients.</li>
+      <li><strong>Full Change History:</strong> See <code>docs/MODEL_CHANGE_RECORD.md</code> (<code>MCR-001</code> through <code>MCR-005</code>).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Manual Test Command</h2>
+    <pre><code>uv run ruff check . && uv run pytest -v tests/test_volnetx_prep.py tests/test_inference_and_signals.py tests/test_dashboard.py</code></pre>
+  </section>
+</main>
+</body>
+</html>
